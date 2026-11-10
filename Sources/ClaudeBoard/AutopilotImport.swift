@@ -65,7 +65,7 @@ import SwiftUI
             var d: ObjCBool = false
             if !f.hasPrefix("/") || !FileManager.default.fileExists(atPath: f, isDirectory: &d) || !d.boolValue { return "그 경로에 폴더가 없습니다" }
             return nil
-        default: return "원천을 골라 주세요"
+        default: return "시작점을 골라 주세요"
         }
     }
     private func expand(_ p: String) -> String {
@@ -179,7 +179,7 @@ struct APImportStep1: View {
     }
 
     private var pathBox: some View {
-        APBox(title: "작업 경로", note: "기존 저장소 · 단위는 이 저장소 뿌리에서 돕니다", axid: "ap-imp-path-box") {
+        APBox(title: "작업 경로", note: "기존 저장소 · 할 일은 이 저장소 뿌리에서 돕니다", axid: "ap-imp-path-box") {
             TextField("저장소 경로(예: ~/workspace/todo-api)", text: $m.path)
                 .textFieldStyle(.roundedBorder).boardFont(APType.label)
                 .accessibilityIdentifier("ap-imp-path")
@@ -220,7 +220,7 @@ struct APImportStep1: View {
 
     private var listBox: some View {
         APBox(title: "바깥 목록", note: "연결이 있는 서비스만 · 메타 정보만 읽습니다", axid: "ap-imp-list-box",
-              info: "읽기 요청만 보냅니다(Jira 는 검색 GET, Notion 은 데이터베이스 질의). 끝난 상태(Done·Complete)와 진행 중(In Progress)인 항목은 가리고, Jira 번호는 단위의 티켓으로 그대로 넘깁니다") {
+              info: "읽기 요청만 보냅니다(Jira 는 검색 GET, Notion 은 데이터베이스 질의). 끝난 상태(Done·Complete)와 진행 중(In Progress)인 항목은 가리고, Jira 번호는 할 일의 티켓으로 그대로 넘깁니다") {
             ForEach([APService.atlassian, .notion], id: \.self) { svc in
                 let lock = m.serviceLock(svc)
                 APPickRow(on: m.service == svc.rawValue, enabled: lock == nil, help: lock ?? "", axid: "ap-imp-svc-\(svc.rawValue)", action: { m.service = svc.rawValue }) {
@@ -265,7 +265,7 @@ struct APImportStep1: View {
     }
 }
 
-// 3단계: 가린 항목 — 까닭과 되살리기(고른 뒤 다시 준비, 가져오기 세션·비판 세션이 다시 돈다)
+// 2단계 할 일 목록 아래: 가린 항목 — 까닭과 되살리기(고른 뒤 다시 준비, 가져오기 세션·비판 세션이 다시 돈다)
 struct APImportHiddenBox: View {
     @ObservedObject var s: APStart
     @State private var open = false
@@ -286,15 +286,15 @@ struct APImportHiddenBox: View {
                 }
                 HStack(spacing: 6) {
                     APButton(title: "되살린 \(s.importRevive.count)개로 다시 준비", primary: true, enabled: !s.importRevive.isEmpty && !s.preparing && !s.starting,
-                             help: "가져오기를 처음부터 다시 합니다(모으기·가져오기 세션·확인·판정 미리 돌리기·비판 세션)", axid: "ap-imp-revive-go") { s.reviveImport() }
-                    apNote("가져오기 세션과 비판 세션이 다시 돌아 모델 비용이 듭니다")
+                             help: "가져오기를 처음부터 다시 합니다(모으기·가져오기 세션·확인·확인 방법 미리 돌려 보기·확인 방법 점검)", axid: "ap-imp-revive-go") { s.reviveImport() }
+                    apNote("가져오기 세션과 점검 세션이 다시 돌아 모델 비용이 듭니다")
                 }
             }
         }
     }
 }
 
-// 4단계: 원천 줄 — 원천·항목 수·뺀 수(까닭별)·이어 간 줄·세션 결과
+// 3단계 고급: 시작점 줄 — 시작점·항목 수·뺀 수(까닭별)·이어 간 줄·세션 결과
 struct APImportSourceBox: View {
     @ObservedObject var s: APStart
     var body: some View {
@@ -302,9 +302,9 @@ struct APImportSourceBox: View {
         let hidden = (c["hidden"] as? [String: Any] ?? [:]).mapValues { ($0 as? NSNumber)?.intValue ?? 0 }
         let r = s.importResult
         func n(_ k: String) -> Int { (c[k] as? NSNumber)?.intValue ?? 0 }
-        let parts = [("source_done", "원천에서 끝남"), ("source_progress", "원천에서 진행 중"), ("records_done", "이미 끝남"), ("running", "도는 실행에서 진행 중"),
+        let parts = [("source_done", "시작점에서 끝남"), ("source_progress", "시작점에서 진행 중"), ("records_done", "이미 끝남"), ("running", "도는 실행에서 진행 중"),
                      ("queue_state", "대기열에서 뺀·보류한 줄")].compactMap { k, l in (hidden[k] ?? 0) > 0 ? "\(l) \(hidden[k]!)" : nil }
-        return APBox(title: "원천", axid: "ap-imp-source") {
+        return APBox(title: "시작점", axid: "ap-imp-source") {
             HStack(spacing: 6) {
                 APChip(text: s.importSource?.label ?? s.source, color: Palette.accent, strong: true)
                 Text(g["origin"] as? String ?? "").boardFont(APType.mono).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -312,7 +312,7 @@ struct APImportSourceBox: View {
             apNote("항목 \(n("total")) · 뺀 것 \(hidden.values.reduce(0, +))" + (parts.isEmpty ? "" : "(" + parts.joined(separator: " · ") + ")")
                    + " · 대기열 줄을 이음 \(n("continue"))" + (n("changed") > 0 ? "(바뀐 본문 \(n("changed")))" : "") + " · 새 항목 \(n("new"))")
             let units = (r["units"] as? [Any])?.count ?? 0, cards = (r["cards"] as? [Any])?.count ?? 0, skipped = (r["skipped"] as? [Any])?.count ?? 0
-            apNote("가져오기 세션: " + (r["session"] as? Bool == false ? (r["note"] as? String ?? "돌리지 않음") : "단위 \(units) · 카드 \(cards) · 건너뜀 \(skipped)")
+            apNote("가져오기 세션: " + (r["session"] as? Bool == false ? (r["note"] as? String ?? "돌리지 않음") : "할 일 \(units) · 질문 \(cards) · 건너뜀 \(skipped)")
                    + " · 근거 묶음 \((g["manifest"] as? NSNumber)?.intValue ?? 0)개 · 가린 비밀 \((g["redacted"] as? NSNumber)?.intValue ?? 0)"
                    + (((g["requests"] as? NSNumber)?.intValue ?? 0) > 0 ? " · 바깥 요청 \((g["requests"] as? NSNumber)!.intValue)건" : ""))
             if !s.importRevive.isEmpty { apNote("되살린 항목 \(s.importRevive.count)개를 넣어 준비했습니다") }
@@ -320,12 +320,12 @@ struct APImportSourceBox: View {
     }
 }
 
-// 3단계 단위 줄의 덧붙임: 이어 간 줄의 바뀐 본문(+ 새 줄 · − 옛 줄)
+// 2단계 할 일 줄의 덧붙임: 이어 간 줄의 바뀐 본문(+ 새 줄 · − 옛 줄)
 struct APImportChangedNote: View {
     let lines: [String]
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            apNote("원천 본문이 앞 가져오기 뒤에 바뀌었습니다(대기열 줄의 정의는 그대로 잇습니다. 바뀐 일이면 이 단위를 빼고 다음에 되살려 다시 가져옵니다)", APColor.limit)
+            apNote("시작점 본문이 앞 가져오기 뒤에 바뀌었습니다(대기열 줄의 정의는 그대로 잇습니다. 바뀐 일이면 이 할 일을 빼고 다음에 되살려 다시 가져옵니다)", APColor.limit)
             ForEach(Array(lines.prefix(10).enumerated()), id: \.offset) { _, l in
                 Text(l).boardFont(APType.monoSmall).foregroundStyle(l.hasPrefix("+") ? APColor.ok : APColor.limit).fixedSize(horizontal: false, vertical: true)
             }

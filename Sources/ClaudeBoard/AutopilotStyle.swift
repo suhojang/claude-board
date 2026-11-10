@@ -144,6 +144,7 @@ struct APButton: View {
     var enabled = true
     var help = ""
     var axid = ""
+    var iconAfter = false        // 아이콘을 글 뒤에(예: "다음 ›", 2차 단계 3 출발 전 질문)
     let action: @MainActor () -> Void
     @Environment(\.apMini) private var mini
     @State private var hover = false
@@ -153,8 +154,9 @@ struct APButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let icon { Image(systemName: icon).font(.system(size: mini ? 10.5 : 12, weight: .bold)) }
+                if let icon, !iconAfter { Image(systemName: icon).font(.system(size: mini ? 10.5 : 12, weight: .bold)) }
                 Text(title).boardFont(APType.body, weight: .semibold).lineLimit(1)
+                if let icon, iconAfter { Image(systemName: icon).font(.system(size: mini ? 10.5 : 12, weight: .bold)) }
             }
             .fixedSize()
             .foregroundStyle(fg)

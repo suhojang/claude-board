@@ -339,7 +339,7 @@ struct APWebhookCard: View {
                 }
             }
             if let p = problem { apNote(p, APColor.fail) }
-            apNote("webhook 은 읽는 요청이 없어 연결 확인 대신 '시험 글 보내기'로 대화방에 닿는지 봅니다. 자율주행의 상태 알림(출발·대기·끝)과 3시간 요약은 출발 확인의 '알림' 줄에서 켠 webhook 에만 갑니다. 글 꼴: 일반 JSON(text 칸 등), Slack 꼴, Google Chat 꼴. 바깥·모델이 쓴 글은 멘션(@channel 등)을 무력화하고 받는 쪽 꼴로 이스케이프합니다.")
+            apNote("webhook 은 읽는 요청이 없어 연결 확인 대신 '시험 글 보내기'로 대화방에 닿는지 봅니다. 자율주행의 상태 알림(출발·대기·끝)과 3시간 요약은 출발 준비 '확인하고 출발' 고급의 '알림' 줄에서 켠 webhook 에만 갑니다. 글 꼴: 일반 JSON(text 칸 등), Slack 꼴, Google Chat 꼴. 바깥·모델이 쓴 글은 멘션(@channel 등)을 무력화하고 받는 쪽 꼴로 이스케이프합니다.")
         }
     }
 }

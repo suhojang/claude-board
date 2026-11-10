@@ -19,7 +19,7 @@ public func apSettingsProblems(model: String, week: Double, five: Double) -> [St
     var out: [String] = []
     if model.isEmpty { out.append("모델이 비었습니다") }
     else if model.range(of: "^[a-z0-9][a-z0-9._\\[\\]-]*$", options: .regularExpression) == nil { out.append("모델 이름 꼴이 아닙니다: \(model)") }
-    for (n, v) in [("주간", week), ("5시간", five)] where !(v > 0 && v <= 1) { out.append("멈출 선 \(n) 값은 1~100% 입니다") }
+    for (n, v) in [("주간", week), ("5시간", five)] where !(v > 0 && v <= 1) { out.append("한도선 \(n) 값은 1~100% 입니다") }   // 화면 낱말(2차 단계 3): 멈출 선 → 한도선
     return out
 }
 

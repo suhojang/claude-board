@@ -587,7 +587,7 @@ struct APTopicStep1: View {
     // 주제 — 자유 입력 한 칸(와이어프레임 ⑤). 찾은 낱말은 아래에 꼬리표로
     private var topicBox: some View {
         APBox(title: "주제", note: "결정이 아니라 요청입니다", axid: "ap-topic-box",
-              info: "자유 입력 한 칸입니다. 보드가 주제 글에서 기술 스택 이름과 버전 꼴을 낱말 대조로 찾습니다(모델을 부르지 않습니다). 명세·단위는 다음 단계의 초안 세션이 씁니다") {
+              info: "자유 입력 한 칸입니다. 보드가 주제 글에서 기술 스택 이름과 버전 꼴을 낱말 대조로 찾습니다(모델을 부르지 않습니다). 명세·할 일은 다음 단계의 초안 세션이 씁니다") {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $t.text)
                     .boardFont(APType.body)
@@ -617,7 +617,7 @@ struct APTopicStep1: View {
     // 자료 링크 — 줄마다 종류·주소·읽기 상태(연결됨·연결 필요·읽을 수 없음, 그 밖 웹 주소는 MCP 서버 고르기). 읽기는 2단계 "보드가 준비"에서 줄마다(와이어프레임 ⑥, 4단계 ⑩-2)
     private var linksBox: some View {
         APBox(title: "자료 링크", note: "메타 정보만 읽습니다", axid: "ap-links-box",
-              info: "연결이 없는 서비스의 링크에는 '연결 필요', 열리지 않는 주소에는 '읽을 수 없음'이 붙습니다. 링크는 다음 단계(보드가 준비)에서 줄마다 읽고, 본문 전체가 아니라 메타 정보(제목·목차·핵심 칸·링크·요약, 가리킨 절)만 근거 묶음에 남깁니다. 연결이 없는 링크는 요청하지 않습니다") {
+              info: "연결이 없는 서비스의 링크에는 '연결 필요', 열리지 않는 주소에는 '읽을 수 없음'이 붙습니다. 링크는 다음 단계(할 일과 질문)의 준비에서 줄마다 읽고, 본문 전체가 아니라 메타 정보(제목·목차·핵심 칸·링크·요약, 가리킨 절)만 근거 묶음에 남깁니다. 연결이 없는 링크는 요청하지 않습니다") {
             ForEach(t.links) { l0 in
                 let l = t.linkView(l0)
                 VStack(alignment: .leading, spacing: 3) {
@@ -683,7 +683,7 @@ struct APTopicStep1: View {
     // 작업 경로 — 기존 저장소 또는 새 폴더 만들기(와이어프레임 ⑦)
     private var pathBox: some View {
         APBox(title: "작업 경로", note: "저장소 뿌리", axid: "ap-topic-path",
-              info: "기존 저장소를 고르거나 새 폴더를 만듭니다. 단일 저장소인지 묶음인지(따로 작업 트리로 도는지)는 보드가 준비할 때 엔진이 봅니다") {
+              info: "기존 저장소를 고르거나 새 폴더를 만듭니다. 단일 저장소인지 묶음인지(원래 폴더를 그대로 두고 도는지)는 보드가 준비할 때 엔진이 봅니다") {
             HStack(spacing: 6) {
                 APChoice(title: "기존 저장소", on: t.pathMode == "existing", axid: "ap-path-existing") { t.pathMode = "existing" }
                 APChoice(title: "새 폴더 만들기", on: t.pathMode == "new", axid: "ap-path-new") { t.pathMode = "new" }
@@ -736,16 +736,16 @@ struct APTopicStep1: View {
         ForEach(t.newProblems, id: \.self) { apNote($0, APColor.fail) }
         if let p = t.newPlan {
             Text(apHome(p.path)).boardFont(APType.mono).foregroundStyle(.secondary)
-            apNote("보드가 폴더를 만들고 git init, 빈 첫 커밋, 그 커밋에 가지 \(p.branches.joined(separator: "·")) 를 만듭니다(처음 걸린 가지 \(p.head), 출발 가지 \(p.base)). 단일 저장소라 따로 작업 트리에서 돕니다.")
+            apNote("보드가 폴더를 만들고 git init, 빈 첫 커밋, 그 커밋에 가지 \(p.branches.joined(separator: "·")) 를 만듭니다(처음 걸린 가지 \(p.head), 출발 가지 \(p.base)). 단일 저장소라 원래 폴더는 그대로 두고 따로 작업 트리에서 돕니다.")
             if let c = t.created, c.ok { apNote("이 준비가 만든 폴더입니다(빈 첫 커밋 \(c.commit.map { String($0.prefix(7)) } ?? "?")). 준비를 버려도 지우지 않습니다.", APColor.ok) }
-            else { apNote("폴더는 '다음: 보드가 준비'를 누를 때 만듭니다. 준비를 버려도 만든 폴더는 지우지 않습니다.") }
+            else { apNote("폴더는 '다음: 할 일과 질문'을 누를 때 만듭니다. 준비를 버려도 만든 폴더는 지우지 않습니다.") }
         }
     }
 
     // 기술 스택 세 칸 — 기존 프로젝트는 감지해 잠금, 새 폴더는 주제에서 읽거나 고르거나 직접 입력(와이어프레임 ⑧⑨)
     private var stackBox: some View {
         APBox(title: "기술 스택", note: "프론트 · 백엔드 · DB", axid: "ap-stack-box",
-              info: "고른 스택은 초안 세션과 단위 세션에 넘기고 출발할 때 자율주행 세트 stack.json 에 남깁니다. 목록에 있는 스택은 보드가 공식 생성기로 뼈대를 만들고(바깥 레지스트리를 부르는 생성기도 있습니다), 직접 입력한 스택은 첫 단위 '프로젝트 구성'을 모델이 합니다") {
+              info: "고른 스택은 초안 세션과 할 일 세션에 넘기고 출발할 때 자율주행 세트 stack.json 에 남깁니다. 목록에 있는 스택은 보드가 공식 생성기로 뼈대를 만들고(바깥 레지스트리를 부르는 생성기도 있습니다), 직접 입력한 스택은 첫 할 일 '프로젝트 구성'을 모델이 합니다") {
             if t.pathMode == "existing" && (t.repo?.top == nil || t.reading) {
                 apNote("기존 저장소를 고르면 빌드·설정 파일을 읽어 감지합니다.")
             } else if t.locked, let d = t.detected {
@@ -820,7 +820,7 @@ struct APSlotEditor: View {
                     TextField("판", text: Binding(get: { p.version }, set: { var q = p; q.version = $0; t.pick(slot, q) }))
                         .textFieldStyle(.roundedBorder).boardFont(APType.body).frame(maxWidth: 90).accessibilityIdentifier("ap-slot-\(slot)-version")
                 }
-                apNote("보드가 생성기를 모르면 첫 단위 '프로젝트 구성'을 모델이 합니다.")
+                apNote("보드가 생성기를 모르면 첫 할 일 '프로젝트 구성'을 모델이 합니다.")
             }
         }
         .padding(8)

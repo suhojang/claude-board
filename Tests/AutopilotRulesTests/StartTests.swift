@@ -18,7 +18,7 @@ private let settingsRows: [SettingsRow] = [
     .init(note: "전체 모델 이름도 꼴이면 된다", model: "claude-sonnet-4-6[1m]", week: 0.6, five: 1, want: []),
     .init(note: "빈 모델", model: "", week: 0.8, five: 0.95, want: ["모델이 비었습니다"]),
     .init(note: "빈칸이 든 모델", model: "opus 4", week: 0.8, five: 0.95, want: ["모델 이름 꼴이 아닙니다: opus 4"]),
-    .init(note: "멈출 선 0%·101%", model: "haiku", week: 0, five: 1.01, want: ["멈출 선 주간 값은 1~100% 입니다", "멈출 선 5시간 값은 1~100% 입니다"]),
+    .init(note: "멈출 선 0%·101% (2차 단계 3: 화면 낱말 한도선)", model: "haiku", week: 0, five: 1.01, want: ["한도선 주간 값은 1~100% 입니다", "한도선 5시간 값은 1~100% 입니다"]),
 ]
 
 @Suite("자율주행 출발 확인: 설정 줄 바꾸기") struct SettingsTests {

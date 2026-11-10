@@ -303,7 +303,7 @@ private let caseFiles: [String: String] = ["findings.json": findingsJSON, "cases
         case .stop(let why):
             #expect(want == "stop")
             if done == 1 { #expect(why.contains("새로 확인된 지적이 없어")) }
-            if done == 2 { #expect(why.contains("2번을 다 썼습니다")) }
+            if done == 2 { #expect(why.contains("2번을 다 썼습니다") && why.hasPrefix("확인 방법 고치기") && why.contains("질문 답")) }   // 화면 낱말(2차 단계 3)
         }
     }
 
