@@ -592,7 +592,7 @@ struct APOutboxSheet: View {
                     if r.active { Text("검수를 기다리는 동안에도 계속합니다").boardFont(APType.note).foregroundStyle(.secondary).lineLimit(1) }
                 }
                 Spacer(minLength: 4)
-                APButton(title: "합치기·승격 →", help: "끝난 실행의 바뀐 줄을 보고 승격 차례대로 합칩니다", axid: "ap-outbox-merge") {
+                APButton(title: "결과 리뷰 →", help: "끝난 실행의 결과와 바뀐 줄을 보고 합치는 순서대로 합칩니다", axid: "ap-outbox-merge") {
                     let dir = autopilotRoot + "/runs/" + rid
                     m.close()
                     APMerge.shared.open(dir)
