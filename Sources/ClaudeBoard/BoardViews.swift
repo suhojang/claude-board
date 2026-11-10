@@ -267,7 +267,8 @@ struct UsagePanel: View {
                     Text(l.label).boardFont(12, weight: .semibold).lineLimit(1).layoutPriority(1)
                     Spacer(minLength: 4)
                     if let line = stoplines?[l.id] {
-                        Text("멈출 선 \(Int(line.rounded()))%").boardFont(10.5).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        Text("한도선 \(Int(line.rounded()))%").boardFont(10.5).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                            .hint("자율주행 한도선: 사용량이 이 선을 넘으면 새 할 일을 시작하지 않고 쉽니다(지금 할 일은 마칩니다)")
                     }
                     EverySecond { now in
                         Text(resetText(l.resets, now)).boardFont(10.5).foregroundStyle(.secondary)
@@ -328,7 +329,7 @@ struct CompactLimit: View {
                 .foregroundStyle(c)
                 .contentTransition(.numericText())
         }
-        .hint("\(limit.label) \(Int(limit.pct.rounded()))% · \(resetText(limit.resets, ticker.now))" + (stopline.map { " · 자율주행 멈출 선 \(Int($0.rounded()))%" } ?? ""))
+        .hint("\(limit.label) \(Int(limit.pct.rounded()))% · \(resetText(limit.resets, ticker.now))" + (stopline.map { " · 자율주행 한도선 \(Int($0.rounded()))%" } ?? ""))
     }
 }
 

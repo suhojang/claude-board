@@ -560,3 +560,92 @@ extension APSideHead where Trailing == EmptyView {
         self.init(title: title, sub: sub, info: info, trailing: { EmptyView() })
     }
 }
+
+// MARK: 2차 단계 1에서 더한 부품(보드 칸 화면: 보드 본체 실행 줄·자율주행 중 진행 체크리스트) — 다음 단계(결과 리뷰·출발 3단계)도 쓴다
+
+// 할 일 진행 막대 — 할 일마다 한 칸, 상태 색(성공 초록 · 실패 빨강 · 한도에서 멈춤 주황 · 건너뜀·중단 회색 · 하는 중 파랑 · 대기 빈 칸).
+// 칸이 좁으면(한 칸 8pt 아래) 틈 없이 이어 그리고 전체를 둥글게 자른다. 상태 값은 queue.json 의 status 그대로 받는다
+struct APSegBar: View {
+    let statuses: [String]
+    var height: CGFloat = 8
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width, h = size.height, n = statuses.count
+            guard n > 0 else {
+                ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(.white.opacity(0.10)))
+                return
+            }
+            let gap: CGFloat = n > 1 && w / CGFloat(n) >= 8 ? 2 : 0
+            let sw = (w - gap * CGFloat(n - 1)) / CGFloat(n)
+            for (i, s) in statuses.enumerated() {
+                let r = CGRect(x: CGFloat(i) * (sw + gap), y: 0, width: sw, height: h)
+                ctx.fill(Path(roundedRect: r, cornerRadius: gap > 0 ? min(2.5, h / 2) : 0), with: .color(APSegBar.color(s)))
+            }
+        }
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: height / 2))
+        .accessibilityHidden(true)
+    }
+    static func color(_ s: String) -> Color {
+        switch s {
+        case "done": APColor.ok
+        case "failed": APColor.fail
+        case "capped": APColor.cap
+        case "skipped", "stopped": APColor.muted.opacity(0.45)
+        case "running": APColor.work.opacity(0.75)
+        default: Color.white.opacity(0.10)
+        }
+    }
+}
+
+// 내 차례 띠 — 사람이 손대야 이어지는 상태에만(이어받음·돌려주기 확인·엔진 꺼짐·오류로 멈춤·일시정지). 주황 테두리, 머리에 깃발과 "내 차례: 제목",
+// 그 아래 까닭 한두 줄과 처리 단추(content). 기다리기만 하면 저절로 이어지는 대기에는 쓰지 않는다(진행 줄의 "쉬는 중" 글)
+struct APTurnBand<Content: View>: View {
+    let title: String
+    var why = ""
+    var axid = "ap-myturn"
+    @ViewBuilder let content: () -> Content
+    @Environment(\.apMini) private var mini
+    var body: some View {
+        VStack(alignment: .leading, spacing: mini ? 5 : 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(Image(systemName: "flag.fill")).boardFont(APType.body, weight: .bold).foregroundStyle(Palette.accent)
+                Text("내 차례: " + title).boardFont(APType.label, weight: .bold).fixedSize(horizontal: false, vertical: true)
+            }
+            if !why.isEmpty { apNote(why) }
+            content()
+        }
+        .padding(mini ? 9 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.accent.opacity(0.09)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.accent.opacity(0.75), lineWidth: 1.2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(axid)
+    }
+}
+
+// 아이콘만 있는 둥근 단추(⋯ 같은 "더 보기") — on 이면 밝게(펼친 상태). 높이는 APButton 과 같다. 접근성 이름은 help
+struct APIconButton: View {
+    let icon: String
+    var on = false
+    var help = ""
+    var axid = ""
+    let action: @MainActor () -> Void
+    @Environment(\.apMini) private var mini
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: mini ? 11 : 13, weight: .bold))
+                .foregroundStyle(Color.white.opacity(on || hover ? 1 : 0.8))
+                .frame(width: mini ? 26 : 30, height: mini ? 26 : 30)
+                .background(Circle().fill(Color.white.opacity(on ? 0.18 : (hover ? 0.14 : 0.08))))
+                .overlay(Circle().stroke(Color.white.opacity(on ? 0.45 : 0.20), lineWidth: 0.5))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .clickable($hover)
+        .hint(help)
+        .accessibilityLabel(help.isEmpty ? "더 보기" : help)
+        .accessibilityIdentifier(axid)
+    }
+}
