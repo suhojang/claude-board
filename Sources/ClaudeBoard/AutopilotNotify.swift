@@ -74,8 +74,9 @@ struct APNoticeItem: Equatable, Identifiable {
     private func item(_ k: APNoticeItem.Kind, _ r: APRun) -> APNoticeItem {
         let w = apOutboxWaiting(apRunOutbox(r.dir))
         var it = APNoticeItem(run: r.id, kind: k)
-        let failed = r.units.filter { ["failed", "capped"].contains($0.status) }.count
-        let result = "\(r.units.count)개 중 \(r.passed)개 통과" + (failed > 0 ? " · 미통과·상한 \(failed)" : "")
+        // 성적표 낱말(2차): "4개 중 2개 성공 · 1개 실패 · 1개 한도에서 멈춤"
+        let failed = r.units.filter { $0.status == "failed" }.count, capped = r.units.filter { $0.status == "capped" }.count
+        let result = "\(r.units.count)개 중 \(r.passed)개 성공" + (failed > 0 ? " · \(failed)개 실패" : "") + (capped > 0 ? " · \(capped)개 한도에서 멈춤" : "")
         switch k {
         case .end:
             it.title = r.state == "done" ? "자율주행이 끝났습니다" : (r.state == "error" ? "자율주행이 멈췄습니다(엔진 오류)" : "자율주행이 멈췄습니다(중단)")

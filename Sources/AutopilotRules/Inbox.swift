@@ -242,15 +242,15 @@ public func apInboxSend(_ n: APInboxNote, runState: String, stamp: String, out: 
     return out.write(name, Data(apInboxCompose(m).utf8)) ? .sent(name) : .refused("inbox 에 쓰지 못했습니다")
 }
 
-// 보드에 보일 말의 한 줄 — 상태 이름과 자세한 말
+// 보드에 보일 말의 한 줄 — 상태 이름과 자세한 말(보드에만 보이는 글이라 화면 낱말 "할 일", 2차 낱말. why 는 엔진이 쓴 글이라 보드가 보일 때 바꾼다)
 public func apInboxLabel(_ e: APInboxEntry) -> (status: String, detail: String) {
-    let to = e.to == "next" ? "다음 단위부터" : "지금 단위에"
+    let to = e.to == "next" ? "다음 할 일부터" : "지금 할 일에"
     switch e.status {
     case "waiting":
-        if e.to == "next" { return ("기다림", "단위 \(e.from.map(String.init) ?? "?") 부터 첫 입력에 붙입니다") }
-        return ("기다림", "단위 \(e.unit.map(String.init) ?? "?") 의 다음 차례에 넘깁니다")
-    case "delivered": return ("넘김", "단위 \(e.units.map(String.init).joined(separator: "·")) 의 세션에 넘겼습니다")
-    case "applied": return ("붙임", "단위 \(e.units.map(String.init).joined(separator: "·")) 의 첫 입력에 붙였습니다" + (e.to == "next" ? "(뒤 단위에도 붙습니다)" : ""))
+        if e.to == "next" { return ("기다림", "할 일 \(e.from.map(String.init) ?? "?") 부터 첫 입력에 붙입니다") }
+        return ("기다림", "할 일 \(e.unit.map(String.init) ?? "?") 의 다음 차례에 넘깁니다")
+    case "delivered": return ("넘김", "할 일 \(e.units.map(String.init).joined(separator: "·")) 의 세션에 넘겼습니다")
+    case "applied": return ("붙임", "할 일 \(e.units.map(String.init).joined(separator: "·")) 의 첫 입력에 붙였습니다" + (e.to == "next" ? "(뒤 할 일에도 붙습니다)" : ""))
     case "late": return ("넘기지 않음", e.why ?? "\(to) 넘길 곳이 없었습니다")
     case "dropped": return ("넘기지 못함", e.why ?? "")
     case "unused": return ("쓰이지 않음", e.why ?? "")

@@ -29,7 +29,7 @@ public func apNewRepoCheck(parent: String, name: String, home: String, parentSta
     if n.isEmpty { p.append("새 폴더 이름을 넣어 주세요") }
     else if n.count > 64 { p.append("새 폴더 이름은 64자까지입니다") }
     else if n.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]*$", options: .regularExpression) == nil {
-        p.append("새 폴더 이름은 영문·숫자·.-_ 로 쓰고 영문이나 숫자로 시작합니다(엔진이 프로젝트 이름과 작업 트리 경로에 씁니다)")
+        p.append("새 폴더 이름은 영문·숫자·.-_ 로 쓰고 영문이나 숫자로 시작합니다(엔진이 프로젝트 이름과 작업 폴더 경로에 씁니다)")
     }
     var par = parent.trimmingCharacters(in: .whitespaces)
     while par.count > 1, par.hasSuffix("/") { par.removeLast() }

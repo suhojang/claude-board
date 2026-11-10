@@ -34,10 +34,10 @@ public func apPurgeCheck(_ i: APPurgeInput) -> APPurgeDecision {
     guard i.runDir == want else { return .refuse("실행 폴더가 이 보드의 자율주행 뿌리 밖(\(i.runDir))이라 보드에서 지우지 않습니다") }
     guard i.exists else { return .gone }
     guard ["done", "stopped", "error"].contains(i.state) else { return .refuse("끝나지 않은 실행입니다") }
-    guard i.wrapped else { return .refuse("엔진이 끝 정리를 마치지 않았습니다(하네스 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)") }
-    if i.mergeWaiting { return .refuse("합치기·승격이 남았습니다. 합치기·승격이 이 실행 폴더의 기록을 쓰므로 합치거나 버린 뒤에 지웁니다") }
-    if i.worktreeLeft { return .refuse("따로 작업 트리(~/.claude-board/worktrees/\(i.run))가 남아 있습니다. 합치기·승격에서 버리거나 합친 뒤에 지웁니다") }
-    if i.inDraft { return .refuse("출발 준비가 이 실행을 이어 가는 중입니다(남은 단위의 정의를 이 실행 폴더에서 읽습니다)") }
+    guard i.wrapped else { return .refuse("엔진이 끝 정리를 마치지 않았습니다(프로젝트 규칙 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)") }
+    if i.mergeWaiting { return .refuse("합치기가 남았습니다. 합치기가 이 실행 폴더의 기록을 쓰므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다") }
+    if i.worktreeLeft { return .refuse("자율주행 작업 폴더(~/.claude-board/worktrees/\(i.run))가 남아 있습니다. 결과 리뷰에서 버리거나 합친 뒤에 지웁니다") }
+    if i.inDraft { return .refuse("출발 준비가 이 실행을 이어 가는 중입니다(남은 할 일의 정의를 이 실행 폴더에서 읽습니다)") }
     return .ok(want)
 }
 

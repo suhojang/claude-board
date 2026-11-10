@@ -165,11 +165,11 @@ private let purgeRows: [PurgeRow] = [
     .init(note: "중단·오류로 끝난 실행도", state: "stopped", want: "ok"),
     .init(note: "이미 지움", exists: false, want: "gone"),
     .init(note: "도는 실행", state: "running", want: "끝나지 않은 실행입니다"),
-    .init(note: "끝 정리 전", wrapped: false, want: "엔진이 끝 정리를 마치지 않았습니다(하네스 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)"),
-    .init(note: "합치기 기다림", merge: true, want: "합치기·승격이 남았습니다. 합치기·승격이 이 실행 폴더의 기록을 쓰므로 합치거나 버린 뒤에 지웁니다"),
-    .init(note: "따로 작업 트리가 남음", worktree: true,
-          want: "따로 작업 트리(~/.claude-board/worktrees/20261030-0100-zz-todo)가 남아 있습니다. 합치기·승격에서 버리거나 합친 뒤에 지웁니다"),
-    .init(note: "출발 준비가 이어 가는 중", draft: true, want: "출발 준비가 이 실행을 이어 가는 중입니다(남은 단위의 정의를 이 실행 폴더에서 읽습니다)"),
+    .init(note: "끝 정리 전(2차 낱말: 하네스 → 프로젝트 규칙)", wrapped: false, want: "엔진이 끝 정리를 마치지 않았습니다(프로젝트 규칙 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)"),
+    .init(note: "합치기 기다림(2차 낱말: 합치기·승격 → 합치기·결과 리뷰)", merge: true, want: "합치기가 남았습니다. 합치기가 이 실행 폴더의 기록을 쓰므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다"),
+    .init(note: "따로 작업 트리가 남음(2차 낱말: 자율주행 작업 폴더·결과 리뷰)", worktree: true,
+          want: "자율주행 작업 폴더(~/.claude-board/worktrees/20261030-0100-zz-todo)가 남아 있습니다. 결과 리뷰에서 버리거나 합친 뒤에 지웁니다"),
+    .init(note: "출발 준비가 이어 가는 중(2차 낱말: 단위 → 할 일)", draft: true, want: "출발 준비가 이 실행을 이어 가는 중입니다(남은 할 일의 정의를 이 실행 폴더에서 읽습니다)"),
     .init(note: "기록의 실행 폴더가 뿌리 밖(옛 자리에서 옮겨 담은 실행)", runDir: "/Users/u/.claude/notifier/autopilot/runs/20261030-0100-zz-todo",
           want: "실행 폴더가 이 보드의 자율주행 뿌리 밖(/Users/u/.claude/notifier/autopilot/runs/20261030-0100-zz-todo)이라 보드에서 지우지 않습니다"),
     .init(note: "id 와 폴더 이름이 다름", runDir: "/R/autopilot/runs/other", want: "실행 폴더가 이 보드의 자율주행 뿌리 밖(/R/autopilot/runs/other)이라 보드에서 지우지 않습니다"),
@@ -232,7 +232,7 @@ private struct FakeClock: APClock { let now: Date }
         #expect(try JSONDecoder().decode(APPurgeRecord.self, from: try #require(g.records[r.run])).error == "권한 없음")
         let h = FakeRaw(["/R/autopilot/runs/20261030-0100-zz-todo"])
         var m = r; m.merge = true
-        #expect(apPurgeRaw(input(m), files: h, clock: FakeClock(now: Date())).error?.hasPrefix("합치기·승격이 남았습니다") == true && h.removed.isEmpty)
+        #expect(apPurgeRaw(input(m), files: h, clock: FakeClock(now: Date())).error?.hasPrefix("합치기가 남았습니다") == true && h.removed.isEmpty)
     }
 }
 

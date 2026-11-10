@@ -529,7 +529,7 @@ struct APOutboxSheet: View {
                 Divider().opacity(0.4)
                 if m.visible.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        apNote("올릴 글이 없습니다. 게시 방식의 받을 곳(보고서·Jira 댓글)을 정한 실행이 단위를 마치거나 끝나면 여기에 쌓입니다.")
+                        apNote("올릴 글이 없습니다. 게시 방식의 받을 곳(보고서·Jira 댓글)을 정한 실행이 할 일을 마치거나 끝나면 여기에 쌓입니다.")
                     }.padding(14)
                     Spacer(minLength: 0)
                 } else if narrow {
@@ -668,9 +668,9 @@ struct APOutboxSheet: View {
                     Spacer(minLength: 0)
                 }
             } else if it.kind == "ticket" {
-                apNote("실행 중에 새로 필요해진 티켓입니다(출발 카드 답: 임시 번호로 진행). 올리기를 누르면 \(it.target.parent) 아래 하위 작업으로 만들고, 임시 번호 \(it.target.issue) 와 만든 번호를 여기 남깁니다. 자동으로 올림이어도 검수 뒤에만 만듭니다.")
+                apNote("실행 중에 새로 필요해진 티켓입니다(출발 전 질문 답: 임시 번호로 진행). 올리기를 누르면 \(it.target.parent) 아래 하위 작업으로 만들고, 임시 번호 \(it.target.issue) 와 만든 번호를 여기 남깁니다. 자동으로 올림이어도 검수 뒤에만 만듭니다.")
             } else if it.kind == "report" {
-                apNote("Notion 에는 보고서 파일을 첨부하지 않습니다(요약만). 흐름 그림과 단위별 기록은 보드의 보고서에 있습니다.")
+                apNote("Notion 에는 보고서 파일을 첨부하지 않습니다(요약만). 흐름 그림과 할 일별 기록은 보드의 보고서에 있습니다.")
             }
             if let r = it.remote, !r.url.isEmpty {
                 kv(it.state == .posted ? (it.kind == "ticket" ? "만든 티켓" : "올린 주소") : "만든 곳", it.kind == "ticket" ? "\(r.id) · \(r.url)" : r.url, axid: "ap-outbox-url", mono: true)

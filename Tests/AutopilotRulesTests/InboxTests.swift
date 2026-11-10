@@ -152,11 +152,11 @@ private func e(_ to: String, _ status: String, unit: Int? = nil, from: Int? = ni
         #expect(!(now + next + apInboxPassedText).contains("—"))
     }
 
-    @Test("보드에 보일 줄", arguments: [
-        (e("now", "waiting", unit: 2), "기다림", "단위 2 의 다음 차례에 넘깁니다"),
-        (e("next", "waiting", from: 3), "기다림", "단위 3 부터 첫 입력에 붙입니다"),
-        (e("now", "delivered", unit: 2, units: [2]), "넘김", "단위 2 의 세션에 넘겼습니다"),
-        (e("next", "applied", from: 2, units: [2, 3]), "붙임", "단위 2·3 의 첫 입력에 붙였습니다(뒤 단위에도 붙습니다)"),
+    @Test("보드에 보일 줄(2차 낱말: 단위 → 할 일)", arguments: [
+        (e("now", "waiting", unit: 2), "기다림", "할 일 2 의 다음 차례에 넘깁니다"),
+        (e("next", "waiting", from: 3), "기다림", "할 일 3 부터 첫 입력에 붙입니다"),
+        (e("now", "delivered", unit: 2, units: [2]), "넘김", "할 일 2 의 세션에 넘겼습니다"),
+        (e("next", "applied", from: 2, units: [2, 3]), "붙임", "할 일 2·3 의 첫 입력에 붙였습니다(뒤 할 일에도 붙습니다)"),
     ] as [(APInboxEntry, String, String)])
     func 줄(_ a: (APInboxEntry, String, String)) {
         let l = apInboxLabel(a.0)

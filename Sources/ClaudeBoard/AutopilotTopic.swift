@@ -736,7 +736,7 @@ struct APTopicStep1: View {
         ForEach(t.newProblems, id: \.self) { apNote($0, APColor.fail) }
         if let p = t.newPlan {
             Text(apHome(p.path)).boardFont(APType.mono).foregroundStyle(.secondary)
-            apNote("보드가 폴더를 만들고 git init, 빈 첫 커밋, 그 커밋에 가지 \(p.branches.joined(separator: "·")) 를 만듭니다(처음 걸린 가지 \(p.head), 출발 가지 \(p.base)). 단일 저장소라 원래 폴더는 그대로 두고 따로 작업 트리에서 돕니다.")
+            apNote("보드가 폴더를 만들고 git init, 빈 첫 커밋, 그 커밋에 가지 \(p.branches.joined(separator: "·")) 를 만듭니다(처음 걸린 가지 \(p.head), 출발 가지 \(p.base)). 단일 저장소라 원래 폴더는 그대로 두고 따로 만든 작업 폴더에서 돕니다.")
             if let c = t.created, c.ok { apNote("이 준비가 만든 폴더입니다(빈 첫 커밋 \(c.commit.map { String($0.prefix(7)) } ?? "?")). 준비를 버려도 지우지 않습니다.", APColor.ok) }
             else { apNote("폴더는 '다음: 할 일과 질문'을 누를 때 만듭니다. 준비를 버려도 만든 폴더는 지우지 않습니다.") }
         }
