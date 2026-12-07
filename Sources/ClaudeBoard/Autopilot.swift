@@ -394,7 +394,9 @@ enum APScreen: Equatable {
 
 struct APSent: Equatable { let action: String; let ts: Double }
 // 엔진 다시 띄우기 결과(엔진 revive 의 JSON) — 까닭과 고칠 길(거절일 때)
-struct APReviveNote: Equatable { let ok: Bool; let why: String; let fix: String?; var manual = false }   // manual: 보드에서 더 할 수 없는 거절(규칙 APRevive.manual)
+// manual: 보드에서 더 할 수 없는 거절(규칙 APRevive.manual). what·at: 무엇을 누른 결과인지(엔진 다시 띄우기·중단)와 그 시각 — 앞서 누른 다시 띄우기의 거절 글이
+// 뒤에 누른 중단의 결과처럼 읽히지 않게 글 앞에 붙인다(2차 디버거 다시 재현 N5)
+struct APReviveNote: Equatable { let ok: Bool; let why: String; let fix: String?; var manual = false; var what = "엔진 다시 띄우기"; var at = Date().timeIntervalSince1970 }
 
 // 엔진이 살아 있는가(2차 최종 검토 revive ②) — kill(pid, 0) 만으로는 엔진이 죽은 뒤 같은 pid 를 받은 다른 프로세스에 속는다(엔진 꺼짐을 놓침).
 // 엔진 EngineClaimProbe 처럼 그 pid 의 실행 파일이 이 실행의 고정 사본(<실행 폴더>/pinned/claude-autopilot, 실제 경로)인지 본다. 다른 사용자 프로세스(EPERM)는 아님
@@ -704,7 +706,7 @@ struct APLogGroup: Identifiable {
 
     // 엔진이 꺼진 실행의 엔진을 다시 띄운다 — 앱 안 엔진 revive 를 뒤에서 부른다. 보드는 run.json 을 고치지 않는다(실행 상태의 주인은 엔진 하나):
     // 엔진이 그 실행의 LaunchAgent 가 실려 있지 않고 남은 plist 가 출발 때 꼴 그대로일 때만 올리고, 다시 뜬 엔진이 상태 파일에서 잇는다. 거절이면 까닭과 고칠 길
-    func revive(_ run: APRun) {
+    func revive(_ run: APRun, what: String = "엔진 다시 띄우기") {
         guard !reviving.contains(run.id) else { return }
         reviving.insert(run.id)
         reviveNote[run.id] = nil
@@ -714,13 +716,13 @@ struct APLogGroup: Identifiable {
             let o = (try? JSONSerialization.jsonObject(with: Data(x.out.utf8))) as? [String: Any]
             let note = APReviveNote(ok: o?["ok"] as? Bool == true,
                                     why: o?["why"] as? String ?? (x.out.isEmpty ? "엔진을 부르지 못했습니다." : String(x.out.prefix(300))),
-                                    fix: o?["fix"] as? String, manual: o?["manual"] as? Bool == true)
+                                    fix: o?["fix"] as? String, manual: o?["manual"] as? Bool == true, what: what)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let s = AutopilotStore.shared
                     s.reviving.remove(id)
                     s.reviveNote[id] = note
-                    boardLog("자율주행 \(id): 엔진 다시 띄우기 \(note.ok ? "됨" : "거절") · \(note.why)")
+                    boardLog("자율주행 \(id): \(what)(엔진 다시 띄우기) \(note.ok ? "됨" : "거절") · \(note.why)")
                     s.tick()
                 }
             }
@@ -730,13 +732,14 @@ struct APLogGroup: Identifiable {
     // (가지 되돌리기·기록 저장소·경로 자리 풀기, 엔진 main). 다시 띄우지 못하면 요청은 남고 까닭이 내 차례 띠에 보인다.
     // 중단 요청을 쓰지 못했으면 다시 띄우지 않는다 — 다시 뜬 엔진이 하던 일을 잇게 되므로(2차 최종 검토 G2). 까닭은 같은 띠에
     func stopDead(_ run: APRun) {
+        reviveNote[run.id] = nil   // 앞서 누른 다시 띄우기의 결과 글을 지운다 — 중단의 결과처럼 읽히지 않게(N5)
         if let why = send("stop", run) {
             reviveNote[run.id] = APReviveNote(ok: false, why: "중단 요청을 남기지 못해 엔진을 다시 띄우지 않았습니다: \(why).",
-                                              fix: "다시 띄우면 엔진이 하던 일을 잇습니다. 잠시 뒤 중단을 다시 누릅니다.")
+                                              fix: "다시 띄우면 엔진이 하던 일을 잇습니다. 잠시 뒤 중단을 다시 누릅니다.", what: "중단")
             boardLog("자율주행 \(run.id): 꺼진 엔진의 중단 — 요청을 쓰지 못해 다시 띄우지 않음(\(why))")
             return
         }
-        revive(run)
+        revive(run, what: "중단")
     }
     // 이어받은 세션을 보드 탭에서 연다 — 엔진이 claude 를 멈추고 taken_over 로 둔 뒤에만(그 전에 열면 엔진의 -p 와 한 세션을 함께 쥔다).
     // 명령은 설치판 claude, 시험 빌드만 설정 autopilotTabClaude(이름이 claude 인 가짜 claude 자리)를 듣는다
@@ -2105,7 +2108,8 @@ struct APRunningScreen: View {
                 Spacer(minLength: 0)
             }
             if let n = ap.reviveNote[run.id] {
-                apNote(apRunWords(run, n.why) + (n.fix.map { " " + apRunWords(run, $0) } ?? ""), n.ok ? APColor.ok : APColor.fail)
+                // 무엇을 누른 결과인지와 시각을 앞에(N5) — "19:02 엔진 다시 띄우기: …"·"19:03 중단: …"
+                apNote("\(apClock(n.at)) \(n.what): " + apRunWords(run, n.why) + (n.fix.map { " " + apRunWords(run, $0) } ?? ""), n.ok ? APColor.ok : APColor.fail)
                     .accessibilityIdentifier("ap-revive-why")
             }
         }

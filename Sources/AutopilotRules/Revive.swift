@@ -143,7 +143,7 @@ public func apRevive(dir: String, flagDev: Bool, roots: (installed: String, dev:
     if case .busy(let other, let path, _) = world.claimCheck(dir) {
         let shown = path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path)
         guard stopAsked else {
-            return APRevive(.refused, "같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown)) 다시 띄우지 않았습니다. 같은 작업 트리에서 엔진 둘이 돌지 않게 합니다.",
+            return APRevive(.refused, "같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown)) 다시 띄우지 않았습니다. 같은 작업 폴더에서 엔진 둘이 돌지 않게 합니다.",
                             fix: "그 실행이 끝난 뒤 다시 누릅니다. 이 실행을 끝내려면 ⋯ 에서 중단합니다(중단만 하는 엔진은 그 실행이 돌아도 띄웁니다).")
         }
         busyWith = "\(other), \(shown)"

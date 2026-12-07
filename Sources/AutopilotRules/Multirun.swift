@@ -290,14 +290,14 @@ public func apReclaimPaths(run: String, runDir: String, label: String, paths: [S
     func shown(_ path: String) -> Substring { path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path) }
     func busyText(_ other: String, _ path: String, _ note: String) -> String {
         "같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown(path)))\(note) 이 실행은 잇지 않고 일시정지로 두고 엔진을 내렸습니다. "
-            + "같은 작업 트리에서 엔진 둘이 돌지 않게 합니다. 그 실행이 끝난 뒤 엔진 다시 띄우기를 누르고 재개합니다. "
-            + "이 실행을 끝내려면 중단합니다(그 실행이 도는 동안은 작업 트리를 건드리지 않고 끝냅니다)"
+            + "같은 작업 폴더에서 엔진 둘이 돌지 않게 합니다. 그 실행이 끝난 뒤 엔진 다시 띄우기를 누르고 재개합니다. "
+            + "이 실행을 끝내려면 중단합니다(그 실행이 도는 동안은 작업 폴더를 건드리지 않고 끝냅니다)"
     }
     let first: APClaimResult
     var newer: APRecordsNewer?
     do { first = try claimPaths(run: run, runDir: runDir, label: label, pid: nil, paths: paths, home: home, book: book, probe: probe, clock: clock) }
     catch { first = .failed("\(error)"); newer = error as? APRecordsNewer }
-    let keepTree = "중단하면 작업 트리(가지 되돌리기·남은 변경 보관)는 건드리지 않고 끝냅니다"
+    let keepTree = "중단하면 작업 폴더(가지 되돌리기·남은 변경 보관)는 건드리지 않고 끝냅니다"
     switch first {
     case .ok(let cleared): return .held(cleared: cleared)
     case .busy(let other, let path, _): return .standDown(busyText(other, path, ""))
@@ -310,7 +310,7 @@ public func apReclaimPaths(run: String, runDir: String, label: String, paths: [S
             switch check {
             case .busy(let other, let path, _):
                 return .standDown(head + "읽기만 해 본 자리 표에서 같은 경로에 다른 자율주행이 돌고 있어(\(other), \(shown(path))) 이 실행은 일시정지로 두고 "
-                                  + "엔진을 내렸습니다. 같은 작업 트리에서 엔진 둘이 돌지 않게 합니다. " + way + "(그 실행이 도는 동안은 중단해도 작업 트리를 건드리지 않고 끝냅니다)")
+                                  + "엔진을 내렸습니다. 같은 작업 폴더에서 엔진 둘이 돌지 않게 합니다. " + way + "(그 실행이 도는 동안은 중단해도 작업 폴더를 건드리지 않고 끝냅니다)")
             case .ok:
                 return .hold(head + "같은 경로 자리를 다시 잡지 못해 일을 잇지 않고 일시정지로 두었습니다. " + way, clear: true)
             case .failed(let e2):
@@ -358,7 +358,7 @@ public enum APEndTouch: Equatable, Sendable {
     case keep(String)
 }
 public func apEndTouch(_ check: APClaimResult, home: String) -> APEndTouch {
-    let tail = " 작업 트리는 건드리지 않고 끝냅니다(가지 되돌리기·남은 변경 보관·빈 임시 자리 치우기를 건너뜀). 가지는 그대로 남아 결과 리뷰에서 합치거나 버립니다."
+    let tail = " 작업 폴더는 건드리지 않고 끝냅니다(가지 되돌리기·남은 변경 보관·빈 임시 자리 치우기를 건너뜀). 가지는 그대로 남아 결과 리뷰에서 합치거나 버립니다."
     switch check {
     case .ok: return .touch
     case .busy(let other, let path, _):
