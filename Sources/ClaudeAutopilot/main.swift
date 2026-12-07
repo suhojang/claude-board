@@ -8,6 +8,7 @@
 //                                                                   control.json 쓰기(보드도 같은 파일을 쓴다. takeover·giveback 은 8단계 ⑫-8)
 //        claude-autopilot status <실행 폴더> [--dev] [--json]         사람이 읽는 한 화면 요약(출발 전 --json 은 보드가 읽는 확인 결과)
 //        claude-autopilot takeover-check <실행 폴더>                  이어받은 실행의 작업 트리 git 확인(보드가 이어받기 탭을 열기 직전, JSON {ok, why})
+//        claude-autopilot revive <실행 폴더> [--dev]                  엔진이 꺼진 실행의 LaunchAgent 다시 올리기(출발 때 plist 그대로일 때만, JSON {ok, outcome, why, fix})
 //        claude-autopilot records import [--dev|--db <파일>] [--project <이름>] [--unit-key <칸 경로>] <원본…>
 //                                                                   실행 기록 저장소(SQLite)에 실행 폴더·일반 꼴 대기열을 옮겨 담기
 //        claude-autopilot records scan-reverts <프로젝트> [--dev] [--json]   승격 뒤 되돌림 훑기(다듬기 ⑬-2, 판정 놓침 revert. misses·start 도 부름)
@@ -345,7 +346,7 @@ func gitOut(_ args: [String], cwd: String, env: [String] = []) -> String? {   //
     return r.code == 0 ? r.out : nil
 }
 func firstLine(_ s: String) -> String { short(s, 160) }
-func plistPath(_ label: String) -> String { home + "/Library/LaunchAgents/\(label).plist" }
+func plistPath(_ label: String) -> String { apLaunchPlist(label: label, home: home) }   // 이름·자리는 규칙 Revive.swift(start·revive 가 함께 씀)
 func launchdLoaded(_ label: String) -> Bool { runTool("/bin/launchctl", ["print", "gui/\(uid())/\(label)"]).code == 0 }
 func commandOf(_ pid: pid_t) -> String { runTool("/bin/ps", ["-o", "command=", "-p", String(pid)]).out.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -2632,6 +2633,24 @@ final class Engine {
             saveRun()
         }
         if !first { redrawMissingReports("엔진이 다시 떠서") }   // 단위 판정 뒤 보고서를 그리기 전에 죽었으면(다듬기 ⑬-2 ④)
+        // 일을 잇기 전에 control.json 을 먼저 본다(2026-12-07 디버거 2 고침): 엔진이 꺼진 동안 남은 중단·일시정지·멈추고 다시 출발·이어받기를
+        // claude·시험 환경 확인·판정을 다시 띄우기 전에 받는다. 전에는 첫 pollControl 이 단위의 claude 를 다시 띄운 뒤(또는 다음 단위의 멈출 선·시험 환경
+        // 확인 뒤)였다. 일시정지·이어받은 실행은 아래 고리(pausedLoop·takenOverLoop)가 처음에 바로 읽는다
+        if state != "paused", state != apTakenOverState {
+            switch pollControl() {
+            case .stop?: stopRun()
+            case .restart?: restartStop()
+            case .pause?:
+                // 직전 엔진이 끊은 단위면 재개 때 "다시 떠서 이어 갑니다"로 잇는다(runUnit 의 crashResume 과 같은 글. 이어받기면 돌려줄 때 그 글로 바뀐다)
+                if crashResume, let n = runningUnit {
+                    crashResume = false
+                    var u = loadUnit(n)
+                    if u["phase"] as? String == "model" { u["next_message"] = msgRestart; saveUnit(n, u) }
+                }
+                pause()
+            case nil: break
+            }
+        }
         while true {
             if state == "paused" { pausedLoop(); continue }
             if state == apTakenOverState { takenOverLoop(); continue }
@@ -4582,6 +4601,10 @@ func usage() -> Never {
            claude-autopilot status <실행 폴더> [--dev] [--json]
            claude-autopilot takeover-check <실행 폴더>
              이어받은 실행의 작업 트리 git 확인(보드가 이어받기 탭을 열기 직전에 부름, JSON {ok, why}, 안 되면 종료 코드 1)
+           claude-autopilot revive <실행 폴더> [--dev]
+             엔진이 꺼진 실행(run.json 은 도는 상태인데 엔진이 없음)의 엔진 다시 띄우기: 그 실행의 LaunchAgent 가 실려 있지 않고 남은 plist 가
+             출발 때 꼴(이름·고정 사본·실행 폴더·고정 설정 해시) 그대로일 때만 launchctl bootstrap. 다시 뜬 엔진은 남은 control.json(중단 등)을
+             먼저 받는다. run.json 은 고치지 않는다. JSON {ok, outcome, why, fix}, 거절이면 종료 코드 1. --dev 는 시험 빌드로 출발한 실행에만
              출발 전 --json: 보드가 읽는 확인 결과(고칠 것·어디서·저장소·Jira 단위의 가지)
            claude-autopilot records import [--dev | --db <파일>] [--project <이름>] [--unit-key <칸 경로>] <원본…>
              원본: 실행 폴더(run.json·queue.json 이 있는 폴더) 또는 일반 꼴 대기열 파일(format "claude-board-queue")
@@ -5078,7 +5101,7 @@ func cmdStart(_ args: [String]) -> Never {
     if !unmade.isEmpty { fail("출발하지 않았습니다:\n  - 만들지 않은 티켓 자리가 대기열에 남았습니다(\(unmade.prefix(5).joined(separator: ", "))\(unmade.count > 5 ? " 등" : "")). 출발 확인에서 출발을 다시 누르면 남은 티켓만 만듭니다") }
     let (problems, frozen, queue) = prepare(dir, dev: dev)
     guard problems.isEmpty else { fail("출발하지 않았습니다:\n" + problems.map { "  - " + $0 }.joined(separator: "\n")) }
-    let label = (dev ? "com.claude.board.dev" : "com.claude.board") + ".autopilot." + id
+    let label = apLaunchLabel(id: id, dev: dev)   // 규칙 Revive.swift — revive 가 남은 plist 를 같은 꼴과 견준다
     let plist = plistPath(label)
     guard !fm.fileExists(atPath: plist), !launchdLoaded(label) else { fail("같은 이름의 LaunchAgent 가 이미 있습니다: \(label)") }
     // 같은 경로의 두 번째 출발 거부(6단계 ⑫-6, 규칙 apClaimPaths): 저장소 경로(저장소 밖 작업 폴더는 그 폴더)를 실제 경로로 풀어 기록 저장소의 경로 자리 표에
@@ -5195,12 +5218,8 @@ func cmdStart(_ args: [String]) -> Never {
     run["launchd_label"] = label; run["dev"] = dev; run["created"] = r3(now())
     run["sessions"] = [] as [Any]; run["unit"] = NSNull(); run["wait_until"] = NSNull(); run["updated"] = r3(now())
     writeJSON(dir + "/run.json", run)
-    let job: [String: Any] = [
-        "Label": label, "ProgramArguments": [pinned, "run", dir, sha], "WorkingDirectory": dir,
-        "RunAtLoad": true, "KeepAlive": ["SuccessfulExit": false], "ThrottleInterval": 10,
-        // 빌드·시험을 터미널에서처럼 제 속도로 돌리려고(지정하지 않으면 가벼운 자원 제한이 걸린다)
-        "ProcessType": "Interactive",
-        "StandardOutPath": dir + "/engine.log", "StandardErrorPath": dir + "/engine.log"]
+    // LaunchAgent 내용은 규칙 apLaunchJob(Revive.swift, 옮기기 전과 같은 값) — 엔진이 꺼진 실행을 revive 가 같은 꼴일 때만 다시 올린다
+    let job = apLaunchJob(label: label, pinned: pinned, dir: dir, sha: sha)
     try? fm.createDirectory(atPath: home + "/Library/LaunchAgents", withIntermediateDirectories: true)
     guard let data = try? PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0),
           (try? data.write(to: URL(fileURLWithPath: plist))) != nil else {
@@ -5275,6 +5294,59 @@ func cmdTakeoverCheck(_ args: [String]) -> Never {
     e.cfg = f; e.defs = u
     if let why = e.takeoverGitBlock(n, record: false) { reply(false, why) }
     reply(true, nil)
+}
+
+// 엔진이 꺼진 실행(run.json 은 도는 상태인데 엔진이 없음)의 엔진을 다시 띄운다(2026-12-07 디버거 2 고침, 규칙 apRevive — Revive.swift).
+// 보드의 "엔진 다시 띄우기"·꺼진 실행의 중단이 부른다. run.json 은 고치지 않고, 그 실행 자기 LaunchAgent 가 실려 있지 않고 남은 plist 가 출발 때 꼴
+// (이름·고정 사본·실행 폴더·고정 설정 해시) 그대로일 때만 launchctl bootstrap 한다. 다시 뜬 엔진은 상태 파일에서 잇고 남은 control.json 을 먼저 받는다.
+// 출력 JSON {ok, outcome, why, fix}, 거절이면 종료 코드 1. --dev 는 시험 빌드로 출발한 실행에만(설치판 보드는 설치판 실행만)
+func cmdRevive(_ args: [String]) -> Never {
+    let dir = runDir(args.first { !$0.hasPrefix("--") })
+    let x = apRevive(dir: dir, flagDev: args.contains("--dev"), roots: (canonical(autopilotRoot(dev: false)), canonical(autopilotRoot(dev: true))),
+                     home: home, world: EngineReviveWorld())
+    print(jsonText(["ok": x.ok, "outcome": x.outcome.rawValue, "why": x.why, "fix": x.fix.map { $0 as Any } ?? NSNull()]))
+    exit(x.ok ? 0 : 1)
+}
+
+// 엔진 다시 띄우기의 진짜 어댑터(규칙 포트 APReviveWorld) — 파일은 바로 가기를 따라가지 않고, plist 는 이 사용자의 보통 파일만 읽는다
+struct EngineReviveWorld: APReviveWorld {
+    func runFile(_ dir: String) -> [String: Any]? {
+        (plainFile(dir + "/run.json", max: 8 << 20).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
+    }
+    func frozenHash(_ dir: String) -> String? { plainFile(dir + "/pinned/frozen.json", max: 8 << 20).map(sha256) }
+    func engineFile(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG && st.st_uid == getuid() && access(path, X_OK) == 0
+    }
+    func readPlist(_ path: String) -> APPlistRead {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return errno == ENOENT ? .missing : .unreadable("읽지 못함: \(String(cString: strerror(errno)))") }
+        guard st.st_mode & S_IFMT == S_IFREG else { return .unreadable(st.st_mode & S_IFMT == S_IFLNK ? "바로 가기" : "보통 파일이 아님") }
+        guard st.st_uid == getuid() else { return .unreadable("다른 사용자 파일") }
+        guard st.st_mode & 0o022 == 0 else { return .unreadable("다른 사용자가 쓸 수 있는 파일") }
+        guard let d = plainFile(path, max: 1 << 20),
+              let o = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any] else { return .unreadable("plist 꼴이 아님") }
+        return .found(o)
+    }
+    func jobLoaded(_ label: String) -> Bool { launchdLoaded(label) }
+    // .engine.lock 을 잠깐 잡아 본다 — 못 잡으면 그 실행의 엔진이 쥐고 있다(cmdRun 이 쥠). 파일이 없으면 엔진이 뜬 적이 없거나 지워짐
+    func engineHolds(_ dir: String) -> Bool {
+        let fd = open(dir + "/.engine.lock", O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { flock(fd, LOCK_UN); return false }
+        return errno == EWOULDBLOCK
+    }
+    func bootstrap(_ plist: String) -> (code: Int32, out: String) {
+        runTool("/bin/launchctl", ["bootstrap", "gui/\(uid())", plist], withErr: true, environment: ["PATH": "/usr/bin:/bin"])
+    }
+    func waitEngine(_ dir: String) -> Bool {
+        for _ in 0..<40 {   // 10초까지(launchd 가 띄우고 엔진이 잠금을 쥐기까지 보통 1초 안)
+            if engineHolds(dir) { return true }
+            usleep(250_000)
+        }
+        return false
+    }
 }
 
 func cmdControl(_ args: [String]) -> Never {
@@ -8244,6 +8316,7 @@ case "start": cmdStart(Array(argv.dropFirst()))
 case "run": cmdRun(Array(argv.dropFirst()))
 case "control": cmdControl(Array(argv.dropFirst()))
 case "takeover-check": cmdTakeoverCheck(Array(argv.dropFirst()))
+case "revive": cmdRevive(Array(argv.dropFirst()))
 case "status": cmdStatus(Array(argv.dropFirst()))
 case "records": cmdRecords(Array(argv.dropFirst()))
 case "prerun": cmdPrerun(Array(argv.dropFirst()))

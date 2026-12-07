@@ -182,6 +182,9 @@ struct APRun: Equatable, Identifiable {
     var takeover: APTakeoverNow?        // 터미널로 이어받음 — 엔진이 남긴 것(run.json takeover, ⑫-8)
 
     var active: Bool { !state.isEmpty && !["done", "stopped", "error"].contains(state) }
+    // 엔진이 꺼졌는가 — run.json 은 도는 상태인데 엔진 pid(run.json engine_pid, 엔진 main 이 뜰 때마다 적음)가 살아 있지 않다(tick 의 kill(pid, 0) 이
+    // ESRCH). 보드가 엔진 꺼짐으로 보는 신호는 이것 하나다(launchd 가 10초 안에 다시 띄우는 사이에도 잠깐 참이 된다)
+    var engineOff: Bool { active && pid > 0 && !alive }
     var jira: Bool { units.contains { $0.story != nil } }
     var current: APUnit? { unit >= 1 && unit <= units.count ? units[unit - 1] : nil }
     var totalCost: Double { units.reduce(0) { $0 + $1.cost } }
@@ -385,6 +388,10 @@ enum APScreen: Equatable {
 }
 
 struct APSent: Equatable { let action: String; let ts: Double }
+// 엔진 다시 띄우기 결과(엔진 revive 의 JSON) — 까닭과 고칠 길(거절일 때)
+struct APReviveNote: Equatable { let ok: Bool; let why: String; let fix: String? }
+// 엔진이 꺼진 동안 잠그는 단추(일시정지·재개·방향 알려 주기·멈추고 다시 출발·직접 하기·돌려주기)의 까닭
+let apEngineOffWhy = "엔진이 꺼져 있어 받을 엔진이 없습니다. 먼저 내 차례 띠의 엔진 다시 띄우기를 누릅니다."
 
 // 보드가 쓰는 inbox/ 의 진짜 어댑터(규칙 apInboxSend 의 포트 APInboxOut) — 임시 파일에 쓰고 이름을 바꿔 엔진이 반쯤 쓴 파일을 읽지 않게
 struct APInboxBoardOut: APInboxOut {
@@ -422,7 +429,9 @@ struct APLogGroup: Identifiable {
     private var takeoverAsked: Set<String> = [], takeoverOpened: [String: Double] = [:]
     @Published private(set) var takeoverError: [String: String] = [:]
     @Published private(set) var takeoverAnswers: [String: [String: String]] = [:]
-    @Published private(set) var takeoverTabs: Set<String> = []   // 이어받은 세션의 보드 탭이 있는 실행(1초마다, 바뀔 때만 알림 — 화면이 TerminalHub 를 직접 지켜보지 않게)
+    @Published private(set) var takeoverTabs: Set<String> = []
+    @Published private(set) var reviving: Set<String> = []                 // 엔진 다시 띄우기를 부르는 중인 실행(디버거 2 고침)
+    @Published private(set) var reviveNote: [String: APReviveNote] = [:]    // 다시 띄우기 결과 — 엔진이 다시 살면 지운다   // 이어받은 세션의 보드 탭이 있는 실행(1초마다, 바뀔 때만 알림 — 화면이 TerminalHub 를 직접 지켜보지 않게)
     @Published private(set) var history = APHistory()
     // 멈출 선 자리 표(다듬기 ⑬-1 ③) — 자율주행 중 화면을 볼 때만, 기록 저장소 시각이 바뀌면 줄을 다시 읽고 1초마다 산 자리·죽은 자리를 다시 가른다(규칙 apSlotTable)
     @Published private(set) var slotTable = APSlotTable()
@@ -492,6 +501,7 @@ struct APLogGroup: Identifiable {
         cache = cache.filter { seen.contains($0.key) }
         live.sort { ($0.started ?? .infinity, $0.id) < ($1.started ?? .infinity, $1.id) }
         if live != runs { runs = live }
+        for r in live where r.alive && reviveNote[r.id] != nil { reviveNote[r.id] = nil }   // 엔진이 다시 살면 다시 띄우기 결과를 지운다
         waiting.sort { ($0.ended ?? 0, $0.id) > ($1.ended ?? 0, $1.id) }
         if waiting != awaiting { awaiting = waiting }
         if view != viewed { viewed = view }
@@ -669,6 +679,39 @@ struct APLogGroup: Identifiable {
     func takeover(_ run: APRun) {
         takeoverError[run.id] = nil
         send("takeover", run)
+    }
+
+    // MARK: 엔진 다시 띄우기(2026-12-07 디버거 2 고침, 규칙 apRevive — AutopilotRules/Revive.swift)
+
+    // 엔진이 꺼진 실행의 엔진을 다시 띄운다 — 앱 안 엔진 revive 를 뒤에서 부른다. 보드는 run.json 을 고치지 않는다(실행 상태의 주인은 엔진 하나):
+    // 엔진이 그 실행의 LaunchAgent 가 실려 있지 않고 남은 plist 가 출발 때 꼴 그대로일 때만 올리고, 다시 뜬 엔진이 상태 파일에서 잇는다. 거절이면 까닭과 고칠 길
+    func revive(_ run: APRun) {
+        guard !reviving.contains(run.id) else { return }
+        reviving.insert(run.id)
+        reviveNote[run.id] = nil
+        let id = run.id, dir = run.dir, dev = apDevBuild
+        DispatchQueue.global(qos: .userInitiated).async {
+            let x = apEngine(["revive", dir] + (dev ? ["--dev"] : []))
+            let o = (try? JSONSerialization.jsonObject(with: Data(x.out.utf8))) as? [String: Any]
+            let note = APReviveNote(ok: o?["ok"] as? Bool == true,
+                                    why: o?["why"] as? String ?? (x.out.isEmpty ? "엔진을 부르지 못했습니다." : String(x.out.prefix(300))),
+                                    fix: o?["fix"] as? String)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let s = AutopilotStore.shared
+                    s.reviving.remove(id)
+                    s.reviveNote[id] = note
+                    boardLog("자율주행 \(id): 엔진 다시 띄우기 \(note.ok ? "됨" : "거절") · \(note.why)")
+                    s.tick()
+                }
+            }
+        }
+    }
+    // 엔진이 꺼진 실행의 중단 — 중단 요청(control.json)을 남긴 뒤 엔진을 다시 띄운다. 다시 뜬 엔진이 일을 잇기 전에 중단을 받아 스스로 정리한다
+    // (가지 되돌리기·기록 저장소·경로 자리 풀기, 엔진 main). 다시 띄우지 못하면 요청은 남고 까닭이 내 차례 띠에 보인다
+    func stopDead(_ run: APRun) {
+        send("stop", run)
+        revive(run)
     }
     // 이어받은 세션을 보드 탭에서 연다 — 엔진이 claude 를 멈추고 taken_over 로 둔 뒤에만(그 전에 열면 엔진의 -p 와 한 세션을 함께 쥔다).
     // 명령은 설치판 claude, 시험 빌드만 설정 autopilotTabClaude(이름이 claude 인 가짜 claude 자리)를 듣는다
@@ -1229,7 +1272,7 @@ struct APTicket: View {
 // 보드 줄의 "지금" 줄·자율주행 중 화면의 체크리스트에 쓰고, 기다리기만 하면 저절로 이어지는 대기 셋(한도·한도선·시험 환경 확인)은 "쉬는 중" 하나로 묶는다.
 // 사람이 손대야 이어지는 상태인지는 apMyTurn 이 따로 본다(보드 줄은 그때 이 꼬리표 대신 "내 차례")
 func apStateChip(_ r: APRun) -> (String, Color) {
-    if r.active, r.pid > 0, !r.alive { return ("엔진 꺼짐", APColor.fail) }
+    if r.engineOff { return ("엔진 꺼짐", APColor.fail) }
     switch r.state {
     case "paused": return ("일시정지", APColor.pause)
     case "taken_over": return ("직접 하는 중", APColor.wait)
@@ -1280,9 +1323,10 @@ struct APMyTurn: Equatable {
     let line: String
 }
 func apMyTurn(_ r: APRun) -> APMyTurn? {
-    if r.active, r.pid > 0, !r.alive {
+    if r.engineOff {
+        // 고칠 길은 엔진 다시 띄우기(디버거 2 고침, 엔진 revive): 보드는 run.json 을 고치지 않고 그 실행의 LaunchAgent 를 다시 올려 엔진이 잇게 한다
         return APMyTurn(kind: .engineOff, title: "자율주행 엔진이 꺼졌습니다",
-                        why: "엔진 프로세스(pid \(r.pid))가 돌지 않습니다. 보통은 저절로 다시 뜹니다. 계속 꺼져 있으면 ⋯ 에서 중단한 뒤 다시 출발하세요.",
+                        why: "엔진 프로세스(pid \(r.pid))가 돌지 않습니다. 저절로 다시 뜨지 않으면 엔진 다시 띄우기를 누릅니다. 다시 뜬 엔진은 하던 자리에서 잇고, 일시정지한 실행은 그대로 쉽니다. 끝내려면 ⋯ 에서 중단합니다.",
                         line: "자율주행 엔진이 꺼졌습니다")
     }
     if r.state == apTakenOverState {
@@ -1923,8 +1967,9 @@ struct APRunningScreen: View {
     // 사람이 손대야 이어지는 상태에만(apMyTurn): 직접 하는 중(돌려주기·보드 탭에서 이어 열기·돌려받지 못한 까닭과 카드), 일시정지(재개), 엔진 꺼짐, 오류로 멈춤
     @ViewBuilder private func band(_ run: APRun, compact: Bool) -> some View {
         if let t = apMyTurn(run) {
-            let can = run.active && ap.sent[run.id] == nil
+            let can = run.active && ap.sent[run.id] == nil && !run.engineOff   // 엔진이 꺼졌으면 받을 엔진이 없어 재개·돌려주기도 잠근다
             APTurnBand(title: t.title, why: t.why) {
+                if t.kind == .engineOff { reviveContent(run) }
                 if run.state == apTakenOverState, run.takeover != nil {
                     takeoverContent(run, can: can, compact: compact)
                 } else if run.state == "paused" {
@@ -1939,6 +1984,23 @@ struct APRunningScreen: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // 엔진 꺼짐(디버거 2 고침) — 엔진 다시 띄우기(앱 안 엔진 revive)와 그 결과. 거절이면 까닭과 고칠 길을 그대로 보인다
+    private func reviveContent(_ run: APRun) -> some View {
+        let busy = ap.reviving.contains(run.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                APButton(title: busy ? "다시 띄우는 중" : "엔진 다시 띄우기", icon: "arrow.clockwise", primary: true, enabled: !busy,
+                         help: "이 실행이 출발 때 쓴 LaunchAgent 를 launchd 에 다시 올립니다. 다시 뜬 엔진이 하던 자리에서 잇고, 꺼진 동안 남은 요청(중단 등)을 먼저 받습니다",
+                         axid: "ap-revive") { ap.revive(run) }
+                Spacer(minLength: 0)
+            }
+            if let n = ap.reviveNote[run.id] {
+                apNote(apRunWords(run, n.why) + (n.fix.map { " " + apRunWords(run, $0) } ?? ""), n.ok ? APColor.ok : APColor.fail)
+                    .accessibilityIdentifier("ap-revive-why")
             }
         }
     }
@@ -2278,6 +2340,7 @@ struct APRunningScreen: View {
     private func controls(_ run: APRun, compact: Bool) -> some View {
         let wait = ap.sent[run.id]
         let can = run.active && wait == nil
+        let off = run.engineOff   // 엔진이 꺼졌으면 받을 엔진이 없는 단추를 잠근다(까닭은 도움말, 디버거 2 고침)
         let turn = apMyTurn(run)
         return VStack(alignment: .leading, spacing: compact ? 5 : 7) {
             if run.active {
@@ -2285,16 +2348,18 @@ struct APRunningScreen: View {
                     if run.state == "paused" {
                         // 재개는 띠에 있다 — 띠가 다른 까닭(엔진 꺼짐)으로 떠 재개가 없을 때만 여기
                         if turn?.kind != .paused {
-                            APButton(title: "재개", primary: true, enabled: can, help: "같은 세션으로 이어 갑니다", axid: "ap-resume") { ap.send("resume", run) }
+                            APButton(title: "재개", primary: true, enabled: can && !off, help: off ? apEngineOffWhy : "같은 세션으로 이어 갑니다", axid: "ap-resume") { ap.send("resume", run) }
                         }
                     } else if run.state != apTakenOverState {
-                        APButton(title: "일시정지", icon: "pause.fill", enabled: can, help: "지금 할 일을 멈추고 쉽니다. 재개하면 같은 세션으로 이어 갑니다", axid: "ap-pause") {
+                        APButton(title: "일시정지", icon: "pause.fill", enabled: can && !off,
+                                 help: off ? apEngineOffWhy : "지금 할 일을 멈추고 쉽니다. 재개하면 같은 세션으로 이어 갑니다", axid: "ap-pause") {
                             ap.send("pause", run)
                         }
                     }
                     if !compact {
-                        APButton(title: "방향 알려 주기", icon: sayOpen ? "chevron.up" : "text.bubble",
-                                 help: sayOpen ? "방향 알려 주기 상자 닫기" : "실행 중에 방향을 바꿀 말을 보냅니다", axid: "ap-say-open") {
+                        // 열린 상자는 엔진이 꺼져도 닫을 수 있게 둔다(보내기는 상자 안에서 잠근다)
+                        APButton(title: "방향 알려 주기", icon: sayOpen ? "chevron.up" : "text.bubble", enabled: !off || sayOpen,
+                                 help: sayOpen ? "방향 알려 주기 상자 닫기" : off ? apEngineOffWhy : "실행 중에 방향을 바꿀 말을 보냅니다", axid: "ap-say-open") {
                             withAnimation(foldSpring) { sayOpen.toggle() }
                         }
                     }
@@ -2340,25 +2405,32 @@ struct APRunningScreen: View {
             : run.restart != nil ? "이미 받았습니다. 지금 할 일을 마친 뒤 멈춥니다" : ""
         let takeoverWhy = ap.takeoverBlock(run)
         let canTakeover = run.state != apTakenOverState
+        let off = run.engineOff
         return VStack(alignment: .leading, spacing: 4) {
             WrapRow(spacing: 14) {
-                APMinorButton(title: "멈추고 다시 출발", icon: "arrow.uturn.backward", enabled: can && restartWhy.isEmpty,
-                              help: restartWhy.isEmpty ? "지금 할 일을 마친 뒤 멈추고, 이 실행을 이어 가는 출발 준비를 다시 엽니다. 목표나 범위를 바꿀 때 씁니다" : restartWhy,
+                APMinorButton(title: "멈추고 다시 출발", icon: "arrow.uturn.backward", enabled: can && restartWhy.isEmpty && !off,
+                              help: off ? apEngineOffWhy : restartWhy.isEmpty ? "지금 할 일을 마친 뒤 멈추고, 이 실행을 이어 가는 출발 준비를 다시 엽니다. 목표나 범위를 바꿀 때 씁니다" : restartWhy,
                               axid: "ap-restart") {
                     ap.send("restart_from_intake", run)
                 }
                 if canTakeover {
-                    APMinorButton(title: "직접 하기(터미널)", icon: "terminal", enabled: can && takeoverWhy == nil,
-                                  help: takeoverWhy ?? "지금 할 일을 멈추고 같은 세션을 보드 탭에서 엽니다. 자율주행에 돌려줄 때까지 자율주행은 확인·새 할 일을 하지 않습니다",
+                    APMinorButton(title: "직접 하기(터미널)", icon: "terminal", enabled: can && takeoverWhy == nil && !off,
+                                  help: off ? apEngineOffWhy : takeoverWhy ?? "지금 할 일을 멈추고 같은 세션을 보드 탭에서 엽니다. 자율주행에 돌려줄 때까지 자율주행은 확인·새 할 일을 하지 않습니다",
                                   axid: "ap-takeover") {
                         ap.takeover(run)
                     }
                 }
-                APMinorButton(title: "중단", icon: "stop.circle", tint: APColor.fail, enabled: can, help: "실행을 마칩니다. 다시 띄우지 않습니다", axid: "ap-stop") {
-                    ap.send("stop", run)
+                // 엔진이 꺼졌으면 중단 요청을 남긴 뒤 엔진을 다시 띄운다(다시 뜬 엔진이 중단을 받아 정리, 디버거 2 고침). 다시 띄우는 중에는 잠근다
+                APMinorButton(title: "중단", icon: "stop.circle", tint: APColor.fail, enabled: can && !ap.reviving.contains(run.id),
+                              help: off ? "엔진이 꺼져 있어 중단 요청을 남긴 뒤 엔진을 다시 띄웁니다. 다시 뜬 엔진이 하던 일을 잇지 않고 중단을 받아 정리합니다"
+                                        : "실행을 마칩니다. 다시 띄우지 않습니다", axid: "ap-stop") {
+                    if off { ap.stopDead(run) } else { ap.send("stop", run) }
                 }
             }
-            if canTakeover, let why = takeoverWhy {
+            if off {
+                Text("엔진이 꺼져 있습니다. 중단은 엔진을 다시 띄워 엔진이 정리하게 하고, 그 밖의 요청은 엔진을 다시 띄운 뒤에 보냅니다.")
+                    .boardFont(APType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if canTakeover, let why = takeoverWhy {
                 Text("직접 하기 잠김: \(why)").boardFont(APType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -2706,8 +2778,8 @@ struct APSayBox: View {
                         .accessibilityIdentifier("ap-say-hint")
                     Spacer(minLength: 4)
                     Text(verbatim: "\(count)/\(apInboxMaxChars)").boardFont(APType.caption).monospacedDigit().foregroundStyle(count > apInboxMaxChars ? APColor.fail : .secondary).fixedSize()
-                    APButton(title: "보내기", primary: true, enabled: count > 0 && count <= apInboxMaxChars,
-                             help: count == 0 ? "보낼 말을 써 주세요" : count > apInboxMaxChars ? "\(apInboxMaxChars)자까지 보낼 수 있습니다" : "inbox 에 써서 엔진에 넘깁니다", axid: "ap-say-send") {
+                    APButton(title: "보내기", primary: true, enabled: count > 0 && count <= apInboxMaxChars && !run.engineOff,
+                             help: run.engineOff ? apEngineOffWhy : count == 0 ? "보낼 말을 써 주세요" : count > apInboxMaxChars ? "\(apInboxMaxChars)자까지 보낼 수 있습니다" : "inbox 에 써서 엔진에 넘깁니다", axid: "ap-say-send") {
                         if ap.say(text, to: to, run) { text = "" }
                     }
                 }
