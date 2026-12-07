@@ -298,6 +298,121 @@ public func apDiscardRows(source: String, repo: String, branch: String, fate: AP
     }
 }
 
+// MARK: - 버리기 직전 다시 보기 (2026-12-07 2차 디버거 다시 재현 N1)
+
+// 결과 리뷰를 연 뒤 그 가지에 커밋하면 보드의 확인 글("합칠 것 없음"·"커밋 0개")이 그대로인 채 버리기가 가지와 작업 폴더를 지워, 그 커밋이 어느
+// 가지에서도 닿지 않게 사라졌다(디버거 재현). 보드가 본 값과 지우는 때 사이의 틈이다. 그래서 보드는 확인 글을 그린 값을 엔진 finish discard 에 넘기고
+// (늘 --expect-seen, --expect-head <저장소> <가지> <sha> 를 가지마다, 작업 폴더가 깨끗했으면 --expect-clean), 엔진은 지우기 직전에 지울 가지의 지금 머리와 지울 작업 폴더의
+// 지금 status(추적하지 않는 파일 포함)·HEAD 를 다시 읽어 이 규칙으로 견준다. 다르거나 모르면 아무것도 지우지 않는다.
+// 넘긴 값이 없으면(seen nil: 손 명령·옛 보드) 전처럼 지운다 — 보드는 늘 넘긴다
+
+// 저장소 하나의 가지 하나
+public struct APRefKey: Hashable, Sendable {
+    public let repo: String
+    public let branch: String
+    public init(repo: String, branch: String) { self.repo = repo; self.branch = branch }
+}
+
+// 보드가 버리기 확인 글을 그린 값
+public struct APDiscardSeen: Equatable, Sendable {
+    public var heads: [APRefKey: String]   // 그때 본 가지 머리(sha). 그때 없던 가지는 넣지 않는다
+    public var clean: Bool                 // 지울 작업 폴더가 깨끗했다(추적하지 않는 파일도 없음). 거짓이면 사람이 "변경도 함께 사라집니다"를 보고 눌렀다
+    public init(heads: [APRefKey: String], clean: Bool) { self.heads = heads; self.clean = clean }
+}
+
+// 엔진이 지우기 직전에 다시 읽은 가지 머리
+public enum APNowHead: Equatable, Sendable {
+    case head(String)
+    case missing          // 가지가 없다
+    case unknown          // 읽지 못함(시간 넘음·git 실패)
+}
+
+// 엔진이 지울 가지 하나의 지금 값
+public struct APDiscardRefNow: Equatable, Sendable {
+    public let key: APRefKey
+    public let now: APNowHead
+    public init(repo: String, branch: String, now: APNowHead) { self.key = APRefKey(repo: repo, branch: branch); self.now = now }
+}
+
+// 엔진이 지울 작업 폴더 하나의 지금 값(git worktree remove --force 가 지운다)
+public struct APDiscardTreeNow: Equatable, Sendable {
+    public let path: String
+    public let dirty: Bool?   // status --porcelain(추적하지 않는 파일 포함)에 무엇이 있다. 읽지 못하면 nil
+    public let loose: Bool?   // HEAD 가 가지에 붙지 않았고 그 커밋이 어느 가지에도 없다(지우면 닿지 않음). 읽지 못하면 nil
+    public init(path: String, dirty: Bool?, loose: Bool?) { self.path = path; self.dirty = dirty; self.loose = loose }
+}
+
+public enum APDiscardVerdict: Equatable, Sendable {
+    case go
+    case refuse(String)   // 엔진이 그대로 보이는 글(첫 줄과 까닭 줄들)
+}
+
+// 본 값과 지금 값을 견줘 지울지. 지울 가지마다: 지금 머리를 모르면 거절, 본 머리와 다르면(바뀜·없어짐·그때 없던 가지가 생김) 거절.
+// 지울 작업 폴더마다: HEAD 가 가지 밖 커밋이거나 모르면 거절, 깨끗했다고 본 폴더에 변경이 생겼거나 모르면 거절.
+// 보드가 본 가지 가운데 엔진이 지우지 않는 것(같은 이름으로 다시 만든 가지라 남김 등)은 보지 않는다
+public func apDiscardCheck(seen: APDiscardSeen?, refs: [APDiscardRefNow], trees: [APDiscardTreeNow], home: String) -> APDiscardVerdict {
+    guard let seen else { return .go }
+    func short(_ h: String) -> String { String(h.prefix(7)) }
+    var why: [String] = []
+    for r in refs {
+        let name = "\((r.key.repo as NSString).lastPathComponent) \(r.key.branch)"
+        switch (seen.heads[r.key], r.now) {
+        case (_, .unknown): why.append("\(name): 지금 가지 머리를 읽지 못했습니다")
+        case (nil, .missing): break
+        case (nil, .head(let h)): why.append("\(name): 확인 글을 그릴 때 없던 가지입니다(지금 \(short(h)))")
+        case (.some, .missing): why.append("\(name): 확인 글을 그릴 때 있던 가지가 없어졌습니다")
+        case (.some(let s), .head(let h)) where s != h: why.append("\(name): 머리가 \(short(s)) 에서 \(short(h)) 로 바뀌었습니다(그사이 커밋 등)")
+        case (.some, .head): break
+        }
+    }
+    for t in trees {
+        let place = "작업 폴더(\(apPrepShortPath(t.path, home: home)))"
+        switch t.loose {
+        case nil: why.append("\(place): HEAD 를 읽지 못했습니다")
+        case true?: why.append("\(place): HEAD 가 가지에 붙지 않은 커밋이라 지우면 어느 가지에서도 닿지 않습니다")
+        case false?: break
+        }
+        if seen.clean {
+            switch t.dirty {
+            case nil: why.append("\(place): 커밋하지 않은 변경이 있는지 읽지 못했습니다")
+            case true?: why.append("\(place): 확인 글을 그린 뒤 커밋하지 않은 변경(추적하지 않는 파일 포함)이 생겼습니다")
+            case false?: break
+            }
+        }
+    }
+    guard !why.isEmpty else { return .go }
+    return .refuse("버리지 않았습니다(아무것도 바꾸지 않음). 결과 리뷰가 확인 글을 그린 뒤 가지나 작업 폴더가 바뀌었거나 지금 값을 읽지 못했습니다. "
+                   + "결과 리뷰에서 다시 보기를 누르고 새 확인 글을 본 뒤 다시 누릅니다.\n" + why.map { "  - " + $0 }.joined(separator: "\n"))
+}
+
+// 무시하는 파일(.gitignore 에 든 .env·node_modules 등) — 버리기가 작업 폴더를 지우면(git worktree remove --force) 함께 지워진다. 막을 까닭은 아니고
+// 확인 글에 알린다. files 는 파일, dirs 는 통째로 무시하는 폴더(git 이 폴더 하나로 보이는 것, 끝이 /)
+public struct APIgnored: Equatable, Sendable {
+    public var files: Int
+    public var dirs: Int
+    public init(files: Int, dirs: Int) { self.files = files; self.dirs = dirs }
+}
+// git status --porcelain -z --ignored --untracked-files=normal 결과 → 무시하는 항목 수("!! " 로 시작하는 항목). 시간 넘음·실패·표준 오류는 모름(nil).
+// -z 꼴의 이름 바꿈·복사 항목(X 가 R·C)은 옛 경로가 다음 칸에 따로 오므로 건너뛴다
+public func apIgnoredCount(_ r: APGitRead) -> APIgnored? {
+    guard let out = apGitReadOK(r) else { return nil }
+    var n = APIgnored(files: 0, dirs: 0), skip = false
+    for e in out.split(separator: "\0", omittingEmptySubsequences: true) {
+        if skip { skip = false; continue }
+        if e.hasPrefix("!! ") { if e.hasSuffix("/") { n.dirs += 1 } else { n.files += 1 } }
+        else if let x = e.first, x == "R" || x == "C" { skip = true }
+    }
+    return n
+}
+// 버리기 확인 글의 한 줄 — 없으면 nil, 셀 수 없으면 "있으면 함께"
+public func apIgnoredNote(_ n: APIgnored?) -> String? {
+    guard let n else { return "무시하는 파일(.gitignore 에 든 .env 등)이 있으면 함께 지워집니다." }
+    let total = n.files + n.dirs
+    guard total > 0 else { return nil }
+    return n.dirs > 0 ? "무시하는 파일·폴더 \(total)개(.gitignore 에 든 .env·node_modules 등)도 함께 지워집니다."
+                      : "무시하는 파일 \(total)개(.gitignore 에 든 .env 등)도 함께 지워집니다."
+}
+
 // MARK: - 합치기·승격 시트
 
 // 단계의 "출발 가지에만 있던 커밋 n개가 함께 갑니다" 경고를 셀 단계인가(보드 합치기·승격 시트, 2026-10-29 5-3b 에서 보드 readGit 에서 옮김).

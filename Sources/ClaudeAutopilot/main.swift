@@ -17,7 +17,7 @@
 //                                                                   도는 엔진은 단위 판정 뒤·건너뛴 뒤·끝 정리 때 같은 틀(AutopilotRules)로 스스로 그린다
 //        claude-autopilot outbox <실행 폴더> list|post|skip|later|unskip [<글 id>…|--all]   올릴 글(4단계 ⑩-1, 보드 검수 화면이 부름)
 //        claude-autopilot connection check <연결 id> [--dev]          설정 › 연결의 연결 확인(읽기 요청 하나)
-//        claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>] | promote <가지> --into <가지> | discard [--story <키>]
+//        claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>] | promote <가지> --into <가지> | discard [--story <키>] [--expect-seen] [--expect-head <저장소> <가지> <sha>]… [--expect-clean]
 //                                            | cleanup --story <키> [--unmerged]
 //                                                                   끝난 실행의 가지 승격과 합친 가지 지우기(사람이 부른다. 엔진이 스스로 부르지 않는다).
 //                                                                   --story 는 그 스토리가 가지를 만든 모든 저장소에 대해 먼저 다 보고 한다.
@@ -332,6 +332,72 @@ func gitRun(_ args: [String], cwd: String, commit: Bool = false, withErr: Bool =
     if commit { let i = gitIdentity(cwd); a += ["-c", "user.name=\(i.name)", "-c", "user.email=\(i.email)"] }
     let r = runTool("/usr/bin/env", a + args, cwd: cwd, timeout: 120, withErr: withErr, environment: gitProcessEnv)
     return (r.code, r.out.trimmingCharacters(in: .whitespacesAndNewlines))
+}
+// 제한 시간이 있는 git 읽기(2026-12-07 2차 디버거 다시 재현 N1, 보드 apGitTimed 와 같은 꼴, 결과는 규칙 APGitRead) — 모델이 쓸 수 있던 작업 폴더의 FIFO
+// (.gitignore·.gitattributes·중첩 .git/HEAD)를 git 이 열면 끝나지 않는다. 같은 보호(gitHardenEnv·gitHardenC·gitProcessEnv)와 박는 값(env)으로 새 process group
+// 에서 띄우고, seconds 가 지나면 그 group 을 SIGKILL 로 끝내고 timedOut. 표준 오류는 따로 받는다(규칙이 표준 오류가 있으면 모름으로 봄). 작업 폴더는 git -C
+func gitTimed(_ args: [String], cwd: String, env: [String] = [], seconds: Double = apLiveGitSeconds) -> APGitRead {
+    var fds: [Int32] = [0, 0], efds: [Int32] = [0, 0]
+    guard pipe(&fds) == 0 else { return .failed }
+    guard pipe(&efds) == 0 else { close(fds[0]); close(fds[1]); return .failed }
+    let (rd, wr) = (fds[0], fds[1]), (erd, ewr) = (efds[0], efds[1])
+    var fa: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&fa)
+    defer { posix_spawn_file_actions_destroy(&fa) }
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+    posix_spawn_file_actions_adddup2(&fa, wr, 1)
+    posix_spawn_file_actions_adddup2(&fa, ewr, 2)
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    posix_spawnattr_setflags(&attr, Int16(Int32(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT)))
+    posix_spawnattr_setpgroup(&attr, 0)
+    var all = sigset_t(); sigfillset(&all); posix_spawnattr_setsigdefault(&attr, &all)
+    var none = sigset_t(); sigemptyset(&none); posix_spawnattr_setsigmask(&attr, &none)
+    var e = gitProcessEnv
+    for s in gitHardenEnv + env { if let eq = s.firstIndex(of: "=") { e[String(s[..<eq])] = String(s[s.index(after: eq)...]) } }
+    let argv = ["/usr/bin/git", "-C", cwd, "--no-optional-locks"] + gitHardenC + args
+    let cargv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
+    let cenv: [UnsafeMutablePointer<CChar>?] = e.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    defer { cargv.forEach { free($0) }; cenv.forEach { free($0) } }
+    var pid: pid_t = 0
+    let rc = posix_spawn(&pid, "/usr/bin/git", &fa, &attr, cargv, cenv)
+    close(wr); close(ewr)
+    guard rc == 0, pid > 0 else { close(rd); close(erd); return .failed }
+    final class Box: @unchecked Sendable { var data = Data(); var err = Data(); var status: Int32 = 0; var waited = false }
+    let box = Box(), done = DispatchGroup()
+    func drain(_ fd: Int32, _ put: @escaping (UnsafePointer<UInt8>, Int) -> Void) {
+        done.enter()
+        DispatchQueue.global(qos: .utility).async {
+            var buf = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let n = read(fd, &buf, buf.count)
+                if n > 0 { buf.withUnsafeBufferPointer { put($0.baseAddress!, n) }; continue }
+                if n < 0, errno == EINTR { continue }
+                break
+            }
+            close(fd)
+            done.leave()
+        }
+    }
+    drain(rd) { box.data.append($0, count: $1) }
+    drain(erd) { box.err.append($0, count: $1) }
+    done.enter()
+    DispatchQueue.global(qos: .utility).async {
+        var st: Int32 = 0, r: pid_t
+        repeat { r = waitpid(pid, &st, 0) } while r < 0 && errno == EINTR
+        box.status = st; box.waited = r == pid
+        done.leave()
+    }
+    if done.wait(timeout: .now() + seconds) == .timedOut {
+        killpg(pid, SIGKILL)
+        _ = done.wait(timeout: .now() + 2)
+        return .timedOut
+    }
+    guard box.waited else { return .failed }
+    let st = box.status
+    let code: Int32 = (st & 0x7f) == 0 ? (st >> 8) & 0xff : 128 + (st & 0x7f)
+    return .done(code: code, out: String(decoding: box.data, as: UTF8.self), err: String(decoding: box.err, as: UTF8.self))
 }
 // 사용자 git 신원(값만 읽는다 — git config --get 은 아무것도 실행하지 않는다). 없으면 엔진 이름
 func gitIdentity(_ cwd: String) -> (name: String, email: String) {
@@ -4754,13 +4820,16 @@ func usage() -> Never {
              보고서 다시 그리기(모델 0): 실행 폴더의 report.html·units/<n>/report.html. --out 이면 실행 보고서 하나만 그 파일에(- 는 표준 출력)
            claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>]
            claude-autopilot finish <실행 폴더> promote <가지> --into <가지>
-           claude-autopilot finish <실행 폴더> discard [--story <키>]
+           claude-autopilot finish <실행 폴더> discard [--story <키>] [--expect-seen] [--expect-head <저장소> <가지> <sha>]… [--expect-clean]
            claude-autopilot finish <실행 폴더> cleanup --story <키> [--unmerged]
              끝난 실행의 가지 승격(사람이 부름): 자율주행 가지(Jira 실행은 스토리 가지)를 합치기·기존 가지 올리기·합치기 전에 버리기,
              Jira 스토리를 승격 차례의 마지막 가지(live)에 합친 뒤 이 실행이 만든 그 스토리의 가지 지우기(--unmerged: 합치지 못한 작업 가지도).
              --story 는 그 스토리가 가지를 만든 모든 저장소를 먼저 보고, 하나라도 안 되면 아무것도 바꾸지 않는다.
              finish 는 어디에든 --dev 를 붙여도 된다: 뿌리(기록 저장소·승격 차례)는 그 실행이 출발한 뿌리(run.json dev)이고,
-             설치판 뿌리에서 출발한 실행에 --dev 를 붙이면 거부한다
+             설치판 뿌리에서 출발한 실행에 --dev 를 붙이면 거부한다.
+             discard 의 --expect-seen·--expect-head(가지마다)·--expect-clean 은 부르는 쪽(보드 결과 리뷰)이 확인 글을 그린 값: 지우기 직전에 지울 가지의
+             머리와 지울 작업 폴더(status·HEAD)를 다시 읽어 다르거나 모르면 아무것도 지우지 않고 까닭과 함께 실패한다(넘기지 않은 가지는 그때 없던 가지).
+             셋 다 없으면 전처럼 지운다
            claude-autopilot outbox <실행 폴더> list|post|skip|later|unskip [<글 id>…|--all] [--json] [--dev]
              올릴 글(4단계): 보드 검수 화면이 사람이 누른 대로 부른다. post 는 연결이 없거나 만료면 요청 0
            claude-autopilot connection check <연결 id> [--dev]
@@ -6151,7 +6220,8 @@ func cmdPrerun(_ args: [String]) -> Never {
 // 끝난 실행의 가지 승격(설계 2장 끝 "승격", 4장 finish). 사람이 명령으로만 부른다 — 엔진이 스스로 부르는 길은 없다.
 //   merge --into <가지> [--story <키>]   자율주행 가지(Jira 실행이면 --story 의 스토리 가지)를 <가지>로
 //   promote <가지> --into <가지>         기존 가지를 다음 가지로(live → master). 프로젝트 설정의 승격 차례가 있어야 한다
-//   discard [--story <키>]               어느 단계도 합치기 전에만 자율주행 가지(또는 그 스토리의 스토리·작업 가지)를 지운다
+//   discard [--story <키>]               어느 단계도 합치기 전에만 자율주행 가지(또는 그 스토리의 스토리·작업 가지)를 지운다.
+//           [--expect-seen] [--expect-head <저장소> <가지> <sha>]… [--expect-clean]  보드가 본 값 — 지금 값과 다르거나 모르면 지우지 않는다(N1, discardNow·apDiscardCheck)
 //   cleanup --story <키> [--unmerged]    스토리를 승격 차례의 마지막 가지(live)에 합친 뒤 이 실행이 만든 그 스토리의 가지 가운데 거기 다 들어간 것을 지운다
 // 합치기는 받는 가지가 그대로면 앞으로 감기, 앞서 나갔으면 병합 커밋(merge-tree 로 체크아웃 없이), 충돌이면 하지 않는다. 받는 가지가 어느 작업 트리에
 // 걸려 있으면 그 작업 트리가 깨끗할 때만 그 자리에서 앞으로 감기(ff-only)로 올리고, 아니면 하지 않는다
@@ -6165,6 +6235,71 @@ func finishWorktreeRemove(_ r: String, _ info: [String: Any], force: Bool) -> St
     if (try? fm.contentsOfDirectory(atPath: base))?.isEmpty == true { try? fm.removeItem(atPath: base) }
     print("  작업 트리를 지웠습니다: \(w)")
     return nil
+}
+
+// finish discard 가 받는 보드가 본 값(2026-12-07 2차 디버거 다시 재현 N1): --expect-head <저장소> <가지> <sha> 를 가지마다(여러 번), 지울 작업 폴더가
+// 깨끗했으면 --expect-clean, 그리고 늘 --expect-seen(본 가지가 하나도 없고 작업 폴더도 깨끗하다고 보지 않았어도 견주게 — 머리를 넘기지 않은 가지는
+// 그때 없던 가지). 셋 다 없으면 nil(손 명령·옛 보드 — 전처럼 지운다). 꼴이 틀리면 사용법
+func discardSeenArgs(_ rest: inout [String]) -> APDiscardSeen? {
+    var heads: [APRefKey: String] = [:], clean = false, any = false, out: [String] = [], i = 0
+    while i < rest.count {
+        switch rest[i] {
+        case "--expect-head":
+            guard i + 3 < rest.count, !rest[i + 1].isEmpty, !rest[i + 2].isEmpty,
+                  rest[i + 3].range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else { usage() }
+            heads[APRefKey(repo: rest[i + 1], branch: rest[i + 2])] = rest[i + 3]
+            any = true; i += 4
+        case "--expect-clean": clean = true; any = true; i += 1
+        case "--expect-seen": any = true; i += 1
+        default: out.append(rest[i]); i += 1
+        }
+    }
+    rest = out
+    return any ? APDiscardSeen(heads: heads, clean: clean) : nil
+}
+// 지우기 직전의 지금 값: 지울 가지마다 머리(제한 시간 읽기), 지울 작업 폴더(이 실행의 따로 작업 트리)마다 status(추적하지 않는 파일 포함)와 HEAD 가 가지 밖
+// 커밋인지. status 는 모델이 쓸 수 있던 자리라 출발 준비와 같은 git 자리 확인(prepGit)을 지나고 그 git 폴더가 실행 기록(work_git_dir)과 같을 때만
+// 확인의 pin 으로 돈다(규칙 apStatusPin, 보드 결과 리뷰와 같은 길). 확인에 걸리거나 읽지 못하면 모름(nil) — 깨끗하다고 본 폴더면 규칙 apDiscardCheck 가
+// 거절한다(보드도 같은 확인으로 읽으므로 모르면 --expect-clean 을 넘기지 않는다). 가지 머리와 HEAD 가 품긴 가지는 원래 저장소의 ref 만 읽는다
+// (cmdFinish 가 앞서 gitDirChange 로 git 폴더를 확인한 저장소). git 은 모두 제한 시간(gitTimed, 10초)
+func discardNow(_ del: [(repo: String, branch: String)], _ info: [String: Any]) -> (refs: [APDiscardRefNow], trees: [APDiscardTreeNow]) {
+    func head(_ r: String, _ ref: String, env: [String] = []) -> APNowHead {
+        switch gitTimed(["rev-parse", "-q", "--verify", ref + "^{commit}"], cwd: r, env: env) {
+        case .done(0, let out, let err) where err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            let h = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            return h.isEmpty ? .unknown : .head(h)
+        case .done(1, let out, let err) where out.isEmpty && err.isEmpty: return .missing
+        default: return .unknown
+        }
+    }
+    let refs = del.map { APDiscardRefNow(repo: $0.repo, branch: $0.branch, now: head($0.repo, "refs/heads/" + $0.branch)) }
+    var records: [String: APGitRecord] = [:]
+    for (r, v) in info {
+        let i = v as? [String: Any] ?? [:]
+        records[r] = APGitRecord(commonDir: i["common_dir"] as? String, commonIno: i["common_ino"] as? String,
+                                 workGitDir: i["work_git_dir"] as? String, workGitIno: i["work_git_ino"] as? String)
+    }
+    var trees: [APDiscardTreeNow] = []
+    for r in Set(del.map { $0.repo }).sorted() {
+        guard let i = info[r] as? [String: Any], let w = i["work_tree"] as? String, isDir(w) else { continue }
+        let real = canonical(w)
+        let dirty: Bool? = apStatusPin(real: real, check: prepGit(real, records: records), workGitDir: (i["work_git_dir"] as? String).map(canonical)).flatMap { pin in
+            apStatusDirty(gitTimed(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], cwd: real, env: pin))
+        }
+        // HEAD 가 가지에 붙었으면 그 커밋은 그 가지에 있다(지울 가지면 위에서 머리를 견줬다). 떨어졌으면 그 커밋을 품은 가지가 원래 저장소에 있는지.
+        // 작업 폴더에서 git 을 돌리지 않고 실행 기록의 작업 트리 git 폴더(work_git_dir — cmdFinish 가 gitDirChange 로 출발 때 자리인지 봄)의 HEAD 파일을
+        // 보통 파일일 때만 읽는다(바로 가기·FIFO 를 따라가지 않음, EnginePrepGitWorld.text). 자리 확인에 걸린 저장소(하위 모듈 등)도 이 확인은 한다
+        var loose: Bool?
+        if let wg = i["work_git_dir"] as? String, let t = EnginePrepGitWorld().text(wg + "/HEAD")?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            if t.hasPrefix("ref: refs/heads/") { loose = false }
+            else if t.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil,
+                    case .done(0, let out, "") = gitTimed(["for-each-ref", "--count=1", "--contains", t, "--format=%(refname)", "refs/heads/"], cwd: r) {
+                loose = out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        trees.append(APDiscardTreeNow(path: w, dirty: dirty, loose: loose))
+    }
+    return (refs, trees)
 }
 
 func cmdFinish(_ args: [String]) -> Never {
@@ -6303,6 +6438,7 @@ func cmdFinish(_ args: [String]) -> Never {
         let m = mergeRefs("branch:" + from, info.keys.sorted().map { ($0, from) }, into, id: id)
         promoted += m.done; failed += m.failed
     case "discard":
+        let seen = discardSeenArgs(&rest)   // 보드가 본 값(N1) — 없으면 전처럼
         guard rest.isEmpty, into == nil else { usage() }
         if let p = promoted.first(where: { $0["source"] as? String == label }) { fail("이미 \(p["into"] ?? "?") 에 합친 단계가 있어 버리지 않습니다. 버리기는 합치기 전에만 합니다.") }
         var del = refs, kept: [(repo: String, branch: String)] = []
@@ -6319,6 +6455,11 @@ func cmdFinish(_ args: [String]) -> Never {
             }
         }
         if !bad.isEmpty { fail("버리지 않았습니다(아무것도 바꾸지 않음):\n" + bad.map { "  - " + $0 }.joined(separator: "\n")) }
+        // 지우기 직전에 지울 가지의 머리와 지울 작업 폴더를 다시 읽어 보드가 확인 글을 그린 값과 견준다(2차 디버거 다시 재현 N1, 규칙 apDiscardCheck)
+        if seen != nil {
+            let now = discardNow(del, info)
+            if case .refuse(let why) = apDiscardCheck(seen: seen, refs: now.refs, trees: now.trees, home: home) { fail(why) }
+        }
         for r in Set(del.map { $0.repo }) { if let note = finishWorktreeRemove(r, info, force: true) { print("  " + note) } }
         var gone: [[String: Any]] = []
         if !del.contains(where: { branchExists($0.repo, $0.branch) }) { print("  지울 가지가 없습니다(이미 버렸거나 지워짐).") }

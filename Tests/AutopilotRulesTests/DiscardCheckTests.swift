@@ -1,0 +1,111 @@
+// 버리기 직전 다시 보기 규칙(Sources/AutopilotRules/Branches.swift apDiscardCheck·apIgnoredCount·apIgnoredNote) 시험 — 2026-12-07 화면 다시 짜기 2차
+// 디버거 다시 재현 N1: 결과 리뷰를 연 뒤 그 가지에 커밋하면 "합칠 것 없음·커밋 0개" 그대로 버리기가 그 커밋을 지웠다. 보드가 본 값(--expect-head·
+// --expect-clean)과 엔진이 지우기 직전에 다시 읽은 값을 견주는 표다(같음 → 지움, 머리 다름·새 변경·모름 → 거절, 넘긴 값 없음 → 전처럼)
+import Foundation
+import Testing
+import AutopilotRules
+
+private let home = "/Users/zz"
+private let repo = "/Users/zz/w/toy", repo2 = "/Users/zz/w/toy2"
+private let work = "autopilot/zz-ap-1"
+private let tree = "/Users/zz/.claude-board/worktrees/zz-ap-1/toy"
+private let a = String(repeating: "a", count: 40), b = String(repeating: "b", count: 40), c = String(repeating: "c", count: 40)
+
+private func k(_ r: String = repo, _ br: String = work) -> APRefKey { APRefKey(repo: r, branch: br) }
+
+struct DiscardCheckRow: Row {
+    let note: String
+    let seen: APDiscardSeen?
+    let refs: [APDiscardRefNow]
+    let trees: [APDiscardTreeNow]
+    let go: Bool
+    let has: [String]      // 거절 글에 들어 있어야 할 낱말
+}
+
+private let discardRows: [DiscardCheckRow] = [
+    .init(note: "같음: 본 머리 그대로·깨끗했고 지금도 깨끗·HEAD 가 가지에 붙음 → 지움",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: false, loose: false)], go: true, has: []),
+    .init(note: "N1 재현: 결과 리뷰를 연 뒤 그 가지에 손 커밋 → 머리 다름 → 거절(아무것도 지우지 않음)",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .head(b))],
+          trees: [.init(path: tree, dirty: false, loose: false)], go: false, has: ["아무것도 바꾸지 않음", "toy autopilot/zz-ap-1: 머리가 aaaaaaa 에서 bbbbbbb 로 바뀌었습니다"]),
+    .init(note: "작업 폴더에 새 변경: 깨끗하다고 본 뒤 추적하지 않는 파일이 생김 → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: true, loose: false)], go: false, has: ["작업 폴더(~/.claude-board/worktrees/zz-ap-1/toy)", "커밋하지 않은 변경"]),
+    .init(note: "모름: 가지 머리를 읽지 못함(시간 넘음·git 실패) → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .unknown)],
+          trees: [.init(path: tree, dirty: false, loose: false)], go: false, has: ["지금 가지 머리를 읽지 못했습니다"]),
+    .init(note: "모름: 깨끗하다고 본 작업 폴더의 status 를 읽지 못함(FIFO·자리 확인에 걸림) → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: nil, loose: false)], go: false, has: ["커밋하지 않은 변경이 있는지 읽지 못했습니다"]),
+    .init(note: "모름: 작업 폴더 HEAD 를 읽지 못함 → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: false), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: true, loose: nil)], go: false, has: ["HEAD 를 읽지 못했습니다"]),
+    .init(note: "작업 폴더 HEAD 를 가지에서 떼어 커밋함(어느 가지에도 없음) → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: false, loose: true)], go: false, has: ["가지에 붙지 않은 커밋"]),
+    .init(note: "넘긴 값 없음(손 명령·옛 보드): 머리가 달라도 전처럼 지움(호환)",
+          seen: nil, refs: [.init(repo: repo, branch: work, now: .head(b))], trees: [.init(path: tree, dirty: true, loose: nil)], go: true, has: []),
+    .init(note: "변경을 보고 누름(--expect-clean 없음): 지금도 변경이 있으면 지움(사람이 함께 사라진다는 글을 봄)",
+          seen: APDiscardSeen(heads: [k(): a], clean: false), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: true, loose: false)], go: true, has: []),
+    .init(note: "변경을 보고 누름: status 를 몰라도 보지 않음(깨끗하다고 장담하지 않았음)",
+          seen: APDiscardSeen(heads: [k(): a], clean: false), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: nil, loose: false)], go: true, has: []),
+    .init(note: "확인 글을 그릴 때 없던 가지가 생김 → 거절",
+          seen: APDiscardSeen(heads: [:], clean: true), refs: [.init(repo: repo, branch: work, now: .head(c))], trees: [], go: false,
+          has: ["확인 글을 그릴 때 없던 가지입니다(지금 ccccccc)"]),
+    .init(note: "있던 가지가 그사이 없어짐 → 거절(다르면 지우지 않음)",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .missing)], trees: [], go: false,
+          has: ["있던 가지가 없어졌습니다"]),
+    .init(note: "그때도 지금도 없는 가지(보드 밖에서 지움 — 버린 것으로 적기) → 지움",
+          seen: APDiscardSeen(heads: [:], clean: true), refs: [.init(repo: repo, branch: work, now: .missing)], trees: [], go: true, has: []),
+    .init(note: "보드가 본 가지 가운데 엔진이 지우지 않는 것(같은 이름으로 다시 만든 가지라 남김)은 보지 않음",
+          seen: APDiscardSeen(heads: [k(): a, k(repo, "features/ZZ-9"): b], clean: true), refs: [.init(repo: repo, branch: work, now: .head(a))], trees: [], go: true, has: []),
+    .init(note: "여러 저장소: 한 저장소만 바뀌어도 거절, 그 저장소 이름",
+          seen: APDiscardSeen(heads: [k(): a, k(repo2): a], clean: true),
+          refs: [.init(repo: repo, branch: work, now: .head(a)), .init(repo: repo2, branch: work, now: .head(c))], trees: [], go: false,
+          has: ["toy2 autopilot/zz-ap-1: 머리가"]),
+    .init(note: "스토리 버리기: 스토리 가지는 같고 작업 가지에 커밋이 생김 → 거절",
+          seen: APDiscardSeen(heads: [k(repo, "features/parent/ZZ-1"): a, k(repo, "features/ZZ-2"): b], clean: true),
+          refs: [.init(repo: repo, branch: "features/parent/ZZ-1", now: .head(a)), .init(repo: repo, branch: "features/ZZ-2", now: .head(c))], trees: [], go: false,
+          has: ["features/ZZ-2: 머리가 bbbbbbb 에서 ccccccc"]),
+]
+
+private let ignoredRows: [(String, APGitRead, APIgnored?)] = [
+    ("무시하는 파일·통째로 무시하는 폴더·추적하지 않는 파일", .done(code: 0, out: "?? new.txt\0!! .env\0!! a.log\0!! node_modules/\0"), APIgnored(files: 2, dirs: 1)),
+    ("이름 바꿈 항목의 옛 경로 칸은 건너뜀", .done(code: 0, out: "R  new.txt\0!! old-name\0!! a.log\0"), APIgnored(files: 1, dirs: 0)),
+    ("없음", .done(code: 0, out: ""), APIgnored(files: 0, dirs: 0)),
+    ("시간 넘음(FIFO) → 셀 수 없음", .timedOut, nil),
+    ("표준 오류(읽지 못한 폴더) → 셀 수 없음", .done(code: 0, out: "!! .env\0", err: "warning: could not open directory 'x/': Permission denied\n"), nil),
+    ("0 아닌 종료 → 셀 수 없음", .done(code: 128, out: ""), nil),
+]
+
+@Suite("자율주행 버리기 직전 다시 보기") struct DiscardCheckTests {
+    @Test("보드가 본 값과 지금 값이 같을 때만 지우고, 다르거나 모르면 거절한다", arguments: discardRows)
+    func 표(_ r: DiscardCheckRow) {
+        let x = apDiscardCheck(seen: r.seen, refs: r.refs, trees: r.trees, home: home)
+        switch x {
+        case .go: #expect(r.go)
+        case .refuse(let why):
+            #expect(!r.go)
+            #expect(why.hasPrefix("버리지 않았습니다(아무것도 바꾸지 않음)") && why.contains("다시 보기"))
+            for h in r.has { #expect(why.contains(h), "\(h)") }
+            #expect(!why.contains("—") && !why.contains("–"))   // 결과 리뷰에 그대로 보이는 글
+        }
+    }
+
+    @Test("무시하는 파일 세기(git status -z --ignored)", arguments: ignoredRows.indices)
+    func 무시(_ i: Int) {
+        let (note, read, want) = ignoredRows[i]
+        #expect(apIgnoredCount(read) == want, "\(note)")
+    }
+
+    @Test("무시하는 파일 글: 셀 수 없으면 있으면 함께, 0개면 없음, 폴더가 있으면 파일·폴더")
+    func 글() {
+        #expect(apIgnoredNote(nil) == "무시하는 파일(.gitignore 에 든 .env 등)이 있으면 함께 지워집니다.")
+        #expect(apIgnoredNote(APIgnored(files: 0, dirs: 0)) == nil)
+        #expect(apIgnoredNote(APIgnored(files: 3, dirs: 0)) == "무시하는 파일 3개(.gitignore 에 든 .env 등)도 함께 지워집니다.")
+        #expect(apIgnoredNote(APIgnored(files: 2, dirs: 1)) == "무시하는 파일·폴더 3개(.gitignore 에 든 .env·node_modules 등)도 함께 지워집니다.")
+    }
+}
