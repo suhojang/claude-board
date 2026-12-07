@@ -6775,7 +6775,8 @@ struct APStep2: View {
                 } else {
                     Text("주간 사용률을 몰라 한도선 없이 모두 넣었습니다").boardFont(APType.body, weight: .semibold)
                 }
-                apNote("고른 \(n)개" + (parts.isEmpty ? " · 예상 사용률은 표본이 모자라 모릅니다" : " · " + parts.joined(separator: " · "))
+                // 머리(unitsHead)의 "고름"은 질문이 걸린 할 일을 빼고 세므로, 다를 때는 체크한 수라고 적는다(화면 확인에서 "0개 고름"과 "고른 2개"가 함께 보였음)
+                apNote((n == s.chosen.count ? "고른 \(n)개" : "체크한 \(n)개(질문 답에 따라 바뀜)") + (parts.isEmpty ? " · 예상 사용률은 표본이 모자라 모릅니다" : " · " + parts.joined(separator: " · "))
                        + (s.usage7.map { String(format: " · 주간 %.0f%% 에서 출발", $0) } ?? ""))
             }
             .accessibilityElement(children: .combine)
@@ -9238,6 +9239,7 @@ struct APMergeSheet: View {
     private func nothingCard(_ v: APMergeView) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Text(Image(systemName: "tray")).boardFont(APType.heading, weight: .bold).foregroundStyle(APColor.muted)
+                .accessibilityHidden(true)   // 그림 이름("받은 편지함")이 카드 접근성 값 앞에 붙지 않게
             VStack(alignment: .leading, spacing: 3) {
                 Text("합칠 것 없음").boardFont(APType.heading, weight: .bold)
                 apNote((v.jira ? "이 실행은 스토리 가지에 합친 작업이 없습니다(스토리 가지 머리가 만든 때와 같음). "
