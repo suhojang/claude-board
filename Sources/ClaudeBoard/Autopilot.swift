@@ -586,18 +586,20 @@ struct APLogGroup: Identifiable {
     }
 
     // 원문 지우기(2026-10-22 사용자 결정: 자동으로 지우지 않고 지난 실행 화면에서 사람이, 2단계 5-2b) — 규칙 apPurgeCheck 의 입력.
-    // 끝 정리·합치기 기다림은 실행 폴더의 run.json 으로(APRun.parse), 따로 작업 트리는 그 자리가 있는지, 출발 준비가 이어 가는 중인지
-    func purgeInput(_ r: APPastRun) -> APPurgeInput {
+    // 끝 정리·합치기 기다림은 실행 폴더의 run.json 으로(APRun.parse), 따로 작업 트리는 그 자리가 있는지, 출발 준비가 이어 가는 중인지.
+    // 기록 저장소에 끝난 행이 있는지(2차 검토 G2)는 화면이 이미 읽은 값(inRecords)을 받고, 없으면(지우기 직전) 기록 저장소를 다시 읽는다
+    func purgeInput(_ r: APPastRun, inRecords: Bool? = nil) -> APPurgeInput {
         let parsed = APRun.parse(id: r.id, dir: r.runDir)
+        let rec = inRecords ?? APMerge.inRecords(r.id)
         return APPurgeInput(run: r.id, root: autopilotRoot, runDir: r.runDir, state: parsed?.state ?? r.state, wrapped: parsed?.wrapped ?? false,
                             mergeWaiting: parsed?.mergeWaiting ?? false, worktreeLeft: FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude-board/worktrees/" + r.id),
-                            inDraft: APStart.shared.pastId == r.id, exists: FileManager.default.fileExists(atPath: r.runDir))
+                            inDraft: APStart.shared.pastId == r.id, exists: FileManager.default.fileExists(atPath: r.runDir), inRecords: rec)
     }
     @Published private(set) var purging: String?
     @Published private(set) var purgeError: [String: String] = [:]
     func purge(_ r: APPastRun, done: (@MainActor () -> Void)? = nil) {
         guard purging == nil else { return }
-        let input = purgeInput(r)
+        let input = purgeInput(r)   // 기록 저장소를 다시 읽는다(화면 값을 믿지 않음)
         purging = r.id
         purgeError[r.id] = nil
         DispatchQueue.global(qos: .userInitiated).async {
@@ -7846,6 +7848,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     static let shared = APMerge()
     @Published private(set) var v: APMergeView?                        // 합치기(오른쪽) — run.json 이 없으면(원문을 지움) nil
     @Published private(set) var detail: APPastDetail?                  // 결과(왼쪽) — 기록 저장소, 없으면 실행 폴더(APMerge.readResult)
+    @Published private(set) var inRecords = false                      // 기록 저장소에 이 실행의 끝난 행이 있다(없으면 원문 지우기를 막음, 2차 검토 G2)
     @Published private(set) var mark: APMergeMark?                     // 합치기 상태(규칙 apMergeMark) — run.json 가지 기록, 없으면 기록 저장소 것
     @Published private(set) var markAt: Double?                        // 마지막으로 합친·버린 때
     @Published private(set) var plans: [String: APMergePlan] = [:]     // "<단계 id>|<저장소>"
@@ -7941,6 +7944,11 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     }
 
     // 결과 리뷰의 결과 — 기록 저장소에 그 실행이 있으면 그것(원문을 지운 실행도, 결과 기록 전문), 없으면(아직 옮겨 담지 않음·끝 정리 전) 실행 폴더에서 같은 꼴로
+    // 기록 저장소에 그 실행의 끝난 행(지난 실행 목록에 보이는 것)이 있는가 — 읽지 못하면 없다고 본다
+    static func inRecords(_ id: String) -> Bool {
+        APRecords.list(autopilotRoot + "/private/records.sqlite", only: id).runs.first != nil
+    }
+
     static func readResult(_ id: String, _ run: APRun?, _ r: [String: Any]?) -> APPastDetail? {
         let db = autopilotRoot + "/private/records.sqlite"
         var fromDB: APPastDetail?
@@ -7958,6 +7966,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         let r = apRead(dir + "/run.json") as? [String: Any]
         let parsed = r == nil ? nil : APRun.parse(id: runId, dir: dir)
         detail = APMerge.readResult(runId, parsed, r)
+        inRecords = APMerge.inRecords(runId)
         guard let run = parsed, let r else { v = nil; mark = detail?.run.merge; markAt = nil; return }
         var m = APMergeView(run: run)
         m.epic = apText(r["epic"])
@@ -9015,7 +9024,7 @@ struct APMergeSheet: View {
     // 원문 지우기(2026-10-22 사용자 결정: 자동으로 지우지 않고 사람이, 2단계 5-2b) — 지울 수 있는지는 규칙 apPurgeCheck, 화면 안 확인 뒤에만 지운다.
     // 지우는 것은 실행 폴더 runs/<실행 id>/ 하나이고, 지운 기록은 자율주행 뿌리 purged/<실행 id>.json. 되돌릴 수 없고 드물게 쓰므로 오른쪽 칸 맨 아래 작은 붉은 글자 단추
     private func purgeRow(_ r: APPastRun) -> some View {
-        let pc = apPurgeCheck(ap.purgeInput(r))
+        let pc = apPurgeCheck(ap.purgeInput(r, inRecords: m.inRecords))
         var purgeOK = false, purgeWhy = ""
         switch pc {
         case .ok: purgeOK = true; purgeWhy = "이 실행 폴더(원문)를 지웁니다. 화면 안에서 한 번 더 확인합니다"

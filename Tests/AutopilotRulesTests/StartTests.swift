@@ -158,6 +158,7 @@ struct PurgeRow: Row {
     var worktree = false
     var draft = false
     var exists = true
+    var records = true
     let want: String     // "ok" / "gone" / 까닭
 }
 private let purgeRows: [PurgeRow] = [
@@ -166,6 +167,9 @@ private let purgeRows: [PurgeRow] = [
     .init(note: "이미 지움", exists: false, want: "gone"),
     .init(note: "도는 실행", state: "running", want: "끝나지 않은 실행입니다"),
     .init(note: "끝 정리 전(2차 낱말: 하네스 → 프로젝트 규칙)", wrapped: false, want: "엔진이 끝 정리를 마치지 않았습니다(프로젝트 규칙 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)"),
+    .init(note: "기록 저장소에 행이 없음(2차 검토 G2: 끝 기록을 쓰지 못해도 wrapped, 실행 폴더가 하나뿐인 사본)", records: false,
+          want: "기록 저장소에 이 실행의 결과가 없습니다. 실행 폴더가 하나뿐인 사본이라 지우지 않습니다"),
+    .init(note: "기록 저장소에 행이 없어도 이미 지운 것은 gone", exists: false, records: false, want: "gone"),
     .init(note: "합치기 기다림(2차 낱말: 합치기·승격 → 합치기·결과 리뷰)", merge: true, want: "합치기가 남았습니다. 합치기가 이 실행 폴더의 기록을 쓰므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다"),
     .init(note: "따로 작업 트리가 남음(2차 낱말: 자율주행 작업 폴더·결과 리뷰)", worktree: true,
           want: "자율주행 작업 폴더(~/.claude-board/worktrees/20261030-0100-zz-todo)가 남아 있습니다. 결과 리뷰에서 버리거나 합친 뒤에 지웁니다"),
@@ -178,7 +182,7 @@ private let purgeRows: [PurgeRow] = [
 ]
 
 private func input(_ r: PurgeRow) -> APPurgeInput {
-    APPurgeInput(run: r.run, root: "/R/autopilot", runDir: r.runDir, state: r.state, wrapped: r.wrapped, mergeWaiting: r.merge, worktreeLeft: r.worktree, inDraft: r.draft, exists: r.exists)
+    APPurgeInput(run: r.run, root: "/R/autopilot", runDir: r.runDir, state: r.state, wrapped: r.wrapped, mergeWaiting: r.merge, worktreeLeft: r.worktree, inDraft: r.draft, exists: r.exists, inRecords: r.records)
 }
 
 private final class FakeRaw: APRawFiles, @unchecked Sendable {
@@ -233,6 +237,11 @@ private struct FakeClock: APClock { let now: Date }
         let h = FakeRaw(["/R/autopilot/runs/20261030-0100-zz-todo"])
         var m = r; m.merge = true
         #expect(apPurgeRaw(input(m), files: h, clock: FakeClock(now: Date())).error?.hasPrefix("합치기가 남았습니다") == true && h.removed.isEmpty)
+        // 2차 검토 G2: 기록 저장소에 행이 없으면 유스케이스도 다시 확인해 지우지 않는다(기록도 쓰지 않음)
+        let k = FakeRaw(["/R/autopilot/runs/20261030-0100-zz-todo"])
+        var q = r; q.records = false
+        let c = apPurgeRaw(input(q), files: k, clock: FakeClock(now: Date()))
+        #expect(!c.ok && k.removed.isEmpty && k.records.isEmpty && c.error?.hasPrefix("기록 저장소에 이 실행의 결과가 없습니다") == true)
     }
 }
 
