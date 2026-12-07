@@ -1349,8 +1349,10 @@ struct APMyTurn: Equatable {
 func apMyTurn(_ r: APRun) -> APMyTurn? {
     if r.engineOff {
         // 고칠 길은 엔진 다시 띄우기(디버거 2 고침, 엔진 revive): 보드는 run.json 을 고치지 않고 그 실행의 LaunchAgent 를 다시 올려 엔진이 잇게 한다
+        // 엔진이 물러나며(같은 경로를 다른 실행이 쥠) 일시정지와 까닭을 남겼으면 그 까닭도(2차 최종 검토 2 사소함)
+        let left = r.state == "paused" && !apPausedByHand(r) ? " 엔진이 남긴 까닭: " + apRestReasonWords(r) : ""
         return APMyTurn(kind: .engineOff, title: "자율주행 엔진이 꺼졌습니다",
-                        why: "엔진 프로세스(pid \(r.pid))가 돌지 않습니다. 저절로 다시 뜨지 않으면 엔진 다시 띄우기를 누릅니다. 다시 뜬 엔진은 하던 자리에서 잇고, 일시정지한 실행은 그대로 쉽니다. 끝내려면 ⋯ 에서 중단합니다.",
+                        why: "엔진 프로세스(pid \(r.pid))가 돌지 않습니다. 저절로 다시 뜨지 않으면 엔진 다시 띄우기를 누릅니다. 다시 뜬 엔진은 하던 자리에서 잇고, 일시정지한 실행은 그대로 쉽니다. 끝내려면 ⋯ 에서 중단합니다." + left,
                         line: "자율주행 엔진이 꺼졌습니다")
     }
     if r.state == apTakenOverState {
@@ -1369,10 +1371,16 @@ func apMyTurn(_ r: APRun) -> APMyTurn? {
             return APMyTurn(kind: .paused, title: "일시정지했습니다", why: "직접 하기를 하지 않고 일시정지로 두었습니다. 아래 까닭을 보고 재개하세요.",
                             line: "일시정지함 · 직접 하기를 막은 까닭이 있습니다")
         }
+        // 엔진이 스스로 일시정지로 둔 까닭(같은 경로 자리를 다시 잡지 못함 등, 2차 최종 검토 2 N2)은 그 까닭을 보인다
+        if !apPausedByHand(r) {
+            return APMyTurn(kind: .paused, title: "일시정지했습니다", why: apRestReasonWords(r), line: "일시정지함 · 까닭을 보고 재개하거나 중단합니다")
+        }
         return APMyTurn(kind: .paused, title: "일시정지했습니다", why: "재개하면 같은 세션으로 이어 갑니다.", line: "일시정지함 · 재개하면 이어 갑니다")
     }
     return nil
 }
+// 사람이 일시정지한 실행인가(엔진 pause() 의 까닭 그대로이거나 까닭 없음) — 아니면 엔진이 남긴 까닭을 띠에 보인다
+func apPausedByHand(_ r: APRun) -> Bool { r.reason.isEmpty || r.reason.hasPrefix("사람이 일시정지했습니다") }
 
 extension APRun {
     // 끝난 할 일 수(성공·실패·한도에서 멈춤·건너뜀·중단) — 진행 막대의 "1 / 4 끝남"
@@ -1538,7 +1546,7 @@ struct APRunLine: View, Equatable {
             s.append("이번 할 일 \(minutes)분 · 할 일 한도 \(Int(caps.minutes))분 · 비용 \(apUSD(u.cost)) / \(String(format: "%g", caps.usd)) USD")
         }
         s.append("실행 합계 \(apUSD(run.totalCost)) USD")
-        if apRestText(run) != nil, !run.reason.isEmpty { s.append(apRunWords(run, run.reason)) }
+        if apRestText(run) != nil, !run.reason.isEmpty { s.append(apRestReasonWords(run)) }   // 시험 환경 대기의 명령 출력 끝 줄은 그대로(2차 최종 검토 2 사소함)
         return s.joined(separator: " · ")
     }
 
@@ -2543,7 +2551,7 @@ struct APRunningScreen: View {
                 WrapRow(spacing: 6) {
                     Text(run.restart?.stopped != nil ? "멈추고 다시 출발로 멈췄습니다." : "멈추고 다시 출발을 받은 뒤 끝났습니다.").boardFont(APType.note).foregroundStyle(APColor.stop)
                     if run.wrapped {
-                        APBack(title: "출발 준비 열기 →", axid: "ap-restart-open") { APStart.shared.open(continuing: run.id) }
+                        APBack(title: "출발 준비 열기 →", axid: "ap-restart-open") { APStart.shared.openAsking(continuing: run.id) }
                     } else {
                         Text("엔진이 끝 정리를 마치면 출발 준비를 엽니다.").boardFont(APType.note).foregroundStyle(.secondary)
                     }
@@ -3814,6 +3822,28 @@ extension APRecords {
         } else if !hasDraft, !freshSource { reset(); load(select: nil) }
         checkLeftovers()
         present()
+    }
+    // 다른 출발 준비를 치우는 입구(자율주행 중 "출발 준비 열기 →"·경로 카드 "이 경로에서 자율주행…")가 묻지 않고 치우지 않게(2차 최종 검토 2 사소함,
+    // 결과 리뷰의 S12 와 같은 기준 dropsDraft). 치울 것이 있으면 묻고, "쓰던 준비 열기"를 고르면 치우지 않고 그 준비를 연다
+    func openAsking(continuing runId: String) {
+        guard dropsDraft(continuing: runId) else { open(continuing: runId); return }
+        askDrop { $0 ? self.open(continuing: runId) : self.open() }
+    }
+    func openAsking(at path: String) {
+        guard !preparing, !starting, hasDraft || (freshSource && (!dir.isEmpty || typedInput)) else { open(at: path); return }
+        askDrop { $0 ? self.open(at: path) : self.open() }
+    }
+    private func askDrop(_ then: @escaping @MainActor (Bool) -> Void) {
+        let a = NSAlert()
+        a.messageText = "쓰던 출발 준비가 있습니다."
+        a.informativeText = "\(draftLabel)\n\n새로 열면 이 준비(1단계에 쓴 글·준비 폴더)를 치웁니다. 되돌릴 수 없습니다."
+        a.addButton(withTitle: "쓰던 준비 열기")
+        a.addButton(withTitle: "치우고 새로 열기")
+        if window.attachedSheet == nil {
+            a.beginSheetModal(for: window) { resp in MainActor.assumeIsolated { then(resp == .alertSecondButtonReturn) } }
+        } else {
+            then(a.runModal() == .alertSecondButtonReturn)
+        }
     }
     // 경로 카드 오른쪽 클릭 "이 경로에서 자율주행…"(와이어프레임 보드 본체 ②, 설계 2장) — 그 경로를 작업 경로로 채운 출발 준비 1단계.
     // 그 경로에 지난 실행이 있으면 가장 최근 실행을 이어 갈 원천으로, 없으면 주제로 시작(기존 저장소)으로 연다(설계 판단). 준비하는 중이면 그 준비를 연다
