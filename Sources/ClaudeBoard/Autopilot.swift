@@ -54,6 +54,12 @@ func apDur(_ sec: Double) -> String {
     if s < 60 { return "\(s)초" }
     return s >= 3600 ? "\(s / 3600)시간 \(s % 3600 / 60)분" : "\(s / 60)분"
 }
+// 앞 글(모델이 쓴 까닭 등)에 꼬리 문장을 잇는다 — 앞 글이 이미 마침표·물음표로 끝나면 마침표를 더하지 않는다("다릅니다.." 디버거 9)
+func apSentence(_ head: String, _ tail: String) -> String {
+    let h = head.trimmingCharacters(in: .whitespaces)
+    guard let last = h.last else { return tail }
+    return h + (".?!。".contains(last) ? " " : ". ") + tail
+}
 // 지난 시간 "n분째" — 1초가 안 되면 "막 시작"(apDur(0) 은 "0분"이라 "0분째"가 보였다, 2차 검토 S13)
 func apElapsed(_ sec: Double) -> String { sec < 1 ? "막 시작" : apDur(sec) + "째" }
 func apUSD(_ x: Double) -> String { String(format: "%.2f", x) }
@@ -3931,7 +3937,7 @@ extension APRecords {
             APPrepLine(id: "harness", title: "프로젝트 규칙 읽기"),
             APPrepLine(id: "misses", title: "확인 놓침(이 프로젝트)"),
             APPrepLine(id: "recover", title: "확인 시나리오 자리"),
-            APPrepLine(id: "revise", title: "세트 이어 쓰기"),
+            APPrepLine(id: "revise", title: "자율주행 지시 다시 쓰기"),
             APPrepLine(id: "check", title: "할 일마다 기계 검사 · 엔진 출발 전 확인"),
             APPrepLine(id: "env", title: "시험 실행기 환경 확인"),
             APPrepLine(id: "where", title: "원래 폴더 그대로 두기 확인"),
@@ -5432,7 +5438,7 @@ extension APStart {
             let h = harnessInfo.isEmpty ? "" : !hasSet ? "세트에 지시가 없어 이어 쓸 지시가 없음" + (isImport ? "(가져오기 세션이 초안을 씀)" : "")
                 : harnessInfo["baseline"] is [String: Any] ? "프로젝트 규칙 그대로(지난 세트 기준과 같음)" : "지난 세트의 프로젝트 규칙 기준이 없어 그대로로 봄(이번 출발 때 기준을 남김)"
             setLine("revise", "done", note: [h, "새 요구 없음", harnessOnly ? "" : "확인 놓침 없음"].filter { !$0.isEmpty }.joined(separator: " · ")
-                        + (hasSet ? ": 지난 지시를 그대로 씁니다(모델 0)" : ": 세트 이어 쓰기는 하지 않습니다(모델 0)"))
+                        + (hasSet ? ": 지난 지시를 그대로 씁니다(모델 0)" : ": 자율주행 지시 다시 쓰기는 하지 않습니다(모델 0)"))
             then(); return
         }
         let d = dir, dev = apDevBuild, devClaude = APTopic.devClaudeArgs
@@ -5446,7 +5452,7 @@ extension APStart {
                 MainActor.assumeIsolated {
                     guard self.dir == d else { return }
                     guard o["ok"] as? Bool == true else {
-                        self.setLine("revise", "warn", note: "세트 이어 쓰기가 끝나지 않았거나 검사에 걸려 지난 세트를 그대로 씁니다" + (self.harnessChanged ? "(프로젝트 규칙 기준은 그대로 두어 다음 출발에 다시 씁니다)" : ""),
+                        self.setLine("revise", "warn", note: "자율주행 지시 다시 쓰기가 끝나지 않았거나 검사에 걸려 지난 세트를 그대로 씁니다" + (self.harnessChanged ? "(프로젝트 규칙 기준은 그대로 두어 다음 출발에 다시 씁니다)" : ""),
                                      detail: apStrings(o["problems"]).isEmpty ? [apShort(r.out, 300)] : apStrings(o["problems"]))
                         then(); return
                     }
@@ -5705,7 +5711,7 @@ extension APStart {
             APPrepLine(id: "set", title: "지난 자율주행 세트"),
             APPrepLine(id: "harness", title: "프로젝트 규칙 읽기"),
             APPrepLine(id: "misses", title: "확인 놓침(이 프로젝트)"),
-            APPrepLine(id: "revise", title: "세트 이어 쓰기"),
+            APPrepLine(id: "revise", title: "자율주행 지시 다시 쓰기"),
             APPrepLine(id: "import", title: "가져오기 세션"),
             APPrepLine(id: "importcheck", title: "가져오기 기계 검사"),
             APPrepLine(id: "check", title: "할 일마다 기계 검사 · 엔진 출발 전 확인"),
@@ -6768,7 +6774,7 @@ struct APStep2: View {
         if !blocked.isEmpty || !s.carryNew.isEmpty {
             APBox(title: "고를 수 없는 후보", note: "대기열에 남아 다음 출발에서 다시 보입니다") {
                 ForEach(blocked) { u in apNote("\(u.title): \(u.blocked ?? "")", APColor.limit) }
-                ForEach(s.carryNew) { c in apNote("새로 찾은 일 · \(c.title)" + (c.why.isEmpty ? "" : ": \(c.why)") + ". 확인 방법이 없어 아직 할 일로 넣지 못합니다") }
+                ForEach(s.carryNew) { c in apNote(apSentence("새로 찾은 일 · \(c.title)" + (c.why.isEmpty ? "" : ": \(c.why)"), "확인 방법이 없어 아직 할 일로 넣지 못합니다")) }
             }
         }
     }
@@ -7535,7 +7541,7 @@ struct APConfirm: View {
     @ViewBuilder private var judgeDiffFold: some View {
         if !s.judgeChanges.isEmpty {
             APFold(title: "확인 방법 차이 \(s.judgeChanges.count)곳",
-                   summary: s.judgeChangeFrom == "revise" ? "세트 이어 쓰기 · " + (s.harnessChanged ? "프로젝트 규칙이 지난 세트 기준과 달라 다시 씀(바뀐 파일 \((s.harnessInfo["changes"] as? [Any])?.count ?? 0))" : "확인 놓침 \((s.missInfo["open"] as? NSNumber)?.intValue ?? 0)건이 있어 다시 씀(프로젝트 규칙 그대로)")
+                   summary: s.judgeChangeFrom == "revise" ? "자율주행 지시 다시 쓰기 · " + (s.harnessChanged ? "프로젝트 규칙이 지난 세트 기준과 달라 다시 씀(바뀐 파일 \((s.harnessInfo["changes"] as? [Any])?.count ?? 0))" : "확인 놓침 \((s.missInfo["open"] as? NSNumber)?.intValue ?? 0)건이 있어 다시 씀(프로젝트 규칙 그대로)")
                                                           : "확인 방법 고치기 \(s.fixRound)차 · 지난 초안과 견줌",
                    axid: "ap-fold-judge-diff", open: bind("judgediff")) {
                 ForEach(Array(s.judgeChanges.enumerated()), id: \.offset) { _, c in
@@ -7634,9 +7640,9 @@ struct APConfirm: View {
                 apNote("주제로 시작: 이 지시는 초안 세션(모델)이 쓴 초안이고 지금은 준비 폴더(drafts/\(s.id)/draft/)에만 있습니다. 출발을 누를 때만 세트(private/projects/\(s.project ?? "")/set/autopilot.md)에 쓰고(고치기 전 글은 set-backup/), 준비를 버리면 세트는 그대로입니다. 프로젝트 규칙의 확인 지점 가운데 지시가 다루지 않은 곳은 출발 전 질문으로 묻습니다.")
             } else if s.isImport {
                 apNote(s.importDraftedSet ? "가져오기: 이 프로젝트 세트에 지시가 없어 가져오기 세션(모델)이 쓴 초안입니다. 지금은 준비 폴더(drafts/\(s.id)/import/out/)에만 있고 출발을 누를 때만 세트에 씁니다. 프로젝트 규칙의 확인 지점 가운데 지시가 다루지 않은 곳은 출발 전 질문으로 묻습니다."
-                                          : "가져오기: 이 프로젝트 세트의 지시를 씁니다. 프로젝트 규칙이 지난 세트 기준과 달라졌으면 세트 이어 쓰기가 바뀐 파일만 읽어 고친 지시이고, 그 지시가 다루지 않은 확인 지점은 출발 전 질문으로 묻습니다.")
+                                          : "가져오기: 이 프로젝트 세트의 지시를 씁니다. 프로젝트 규칙이 지난 세트 기준과 달라졌으면 자율주행 지시 다시 쓰기가 바뀐 파일만 읽어 고친 지시이고, 그 지시가 다루지 않은 확인 지점은 출발 전 질문으로 묻습니다.")
             } else {
-                apNote("이어 가기: 이 프로젝트 세트의 지시를 씁니다. 프로젝트 규칙이 지난 세트 기준과 같고 확인 놓침이 없으면 그대로(모델 0), 달라졌으면 세트 이어 쓰기가 바뀐 파일만 읽어 고친 지시입니다. 다루지 않은 확인 지점은 출발 전 질문으로 묻습니다.")
+                apNote("이어 가기: 이 프로젝트 세트의 지시를 씁니다. 프로젝트 규칙이 지난 세트 기준과 같고 확인 놓침이 없으면 그대로(모델 0), 달라졌으면 자율주행 지시 다시 쓰기가 바뀐 파일만 읽어 고친 지시입니다. 다루지 않은 확인 지점은 출발 전 질문으로 묻습니다.")
             }
         }
     }
@@ -7709,7 +7715,7 @@ struct APConfirm: View {
             ForEach(apStrings(h["skipped"]), id: \.self) { k in apNote("읽지 않음 · " + k) }
             if !h.isEmpty {
                 apNote(s.harnessWillRebase ? "출발할 때 지금 지문을 세트의 프로젝트 규칙 기준으로 남깁니다(다음 출발은 이 기준과 견줍니다)."
-                       : "출발해도 세트의 프로젝트 규칙 기준은 그대로입니다" + (s.harnessChanged ? "(세트 이어 쓰기를 지나지 못해 다음 출발에 다시 견줍니다)." : "."))
+                       : "출발해도 세트의 프로젝트 규칙 기준은 그대로입니다" + (s.harnessChanged ? "(자율주행 지시 다시 쓰기를 지나지 못해 다음 출발에 다시 견줍니다)." : "."))
             }
             apNote("프로젝트 규칙(CLAUDE.md 같은 저장소 규칙) 지문: 출발 때 엔진이 사본과 지문을 남기고, 끝나면 같은지 확인합니다. 저장소의 규칙 파일은 고치지 않습니다.")
         }

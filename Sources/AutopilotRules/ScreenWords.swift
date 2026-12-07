@@ -9,12 +9,15 @@
 // - 코드 울타리(```로 시작하는 줄부터 닫는 ``` 줄까지)와 인용 줄(앞 빈칸 뒤 > 로 시작하는 줄)
 // - 경로·파일 꼴 낱말: 빈칸과 ( ) , · ; 、 로 가른 조각 가운데 / 나 \ 가 들었거나 ~ 로 시작하거나 이름.확장자(뒤에 :줄 번호)인 것.
 //   표의 말이 그 조각을 통째로 품으면(예 "하네스(CLAUDE.md·.claude/·.mcp.json)를") 정한 꼬리표 글이므로 바꾼다
+// 표의 말은 앞이 한글이 아닐 때만(낱말 가운데를 바꾸지 않음: "이상한"·"원천징수"). 한 낱말 줄(카드·상한·단위·판정·원천·탐침·승격·하네스)은
+// 정한 구절일 때만 바꾼다(디버거 1: "온도 단위를 섭씨로"·"트럼프 카드 게임의 승격 규칙"·"카드사마다"는 그대로) — wordRules 참고.
 // 앞에서부터 차례로(긴 말 먼저) 바꾸고, 받침이 달라지는 낱말은 바로 뒤 조사(가/이·를/을·는/은·와/과·로/으로)를 맞춘다.
 // 새 낱말에는 옛 낱말이 들어 있지 않아 두 번 거쳐도 같다
 import Foundation
 
 public let apScreenTable: [(String, String)] = [
     ("터미널로 이어받기", "직접 하기"),
+    ("세트 이어 쓰기", "자율주행 지시 다시 쓰기"),
     ("이미 사람이 이어받았습니다", "이미 사람이 직접 하고 있습니다"),
     ("사람이 이어받은 상태", "사람이 직접 하는 상태"),
     ("사람이 이어받음", "사람이 직접 함"),
@@ -36,10 +39,16 @@ public let apScreenTable: [(String, String)] = [
     ("탐침", "시험"),
     ("판정 명령", "확인 방법"),
     ("판정 시나리오", "확인 시나리오"),
+    ("판정 미리 돌리기 카드", "확인 방법 미리 돌려 보기 질문"),
     ("판정 미리 돌리기", "확인 방법 미리 돌려 보기"),
     ("판정 놓침", "확인 놓침"),
     ("모델 판정", "모델 확인"),
+    ("단위 판정", "할 일 확인 방법"),
     ("판정하", "확인하"),
+    ("판정합", "확인합"),
+    ("판정한", "확인한"),
+    ("판정할", "확인할"),
+    ("판정(시나리오)", "확인 방법(시나리오)"),
     ("판정", "확인 방법"),
     ("출발 카드", "출발 전 질문"),
     ("카드", "질문"),
@@ -69,6 +78,58 @@ private func hangul(_ c: Character?) -> Bool { batchim(c) != nil }
 
 // 조사 짝(받침 없는 말 뒤, 받침 있는 말 뒤) — 긴 것부터 본다. 한 글자 조사는 뒤에 한글이 바로 이어지면(다른 낱말의 일부) 건드리지 않는다
 private let particles: [(String, String)] = [("라는", "이라는"), ("라고", "이라고"), ("로", "으로"), ("가", "이"), ("를", "을"), ("는", "은"), ("와", "과")]
+
+// 한 낱말 줄의 구절 조건 — 낱말 W 는 아래 가운데 하나일 때만 바꾼다(앞이 한글이 아닐 것은 모든 줄 공통):
+// ① 빈칸 + 숫자(단위 3/5·카드 2) ② 빈칸 + 정한 뒷말(next: 단위 id·판정 명령·하네스 정책 …, 그 뒷말에 조사가 붙어도)
+// ③ 조사(가·를·마다·에서 …)나 문장 부호·글 끝이 바로 붙고, 앞이 정한 앞말(leftWords: 이·다음·지난 …)·글이나 절의 첫머리(문장 부호 뒤)·
+//    끼운 값이나 묶은 조각 바로 뒤이거나, 조사 뒤 낱말이 정한 풀이말(verbs: 판정을 돌려·단위를 시작 …)로 시작할 때.
+// 정한 말은 규칙·엔진·보드가 쓰는 꼬리표 글에서 모았다. 목록에 없는 구절은 옛 낱말 그대로 보인다(사람 글을 바꾸는 것보다 낫다)
+private struct WordRule { let next: [String]; let verbs: [String] }
+private let wordRules: [String: WordRule] = [
+    "판정": WordRule(next: ["명령", "시나리오", "고치기", "고치", "미리", "놓침", "비판", "샌드박스", "임시", "그대로", "전에", "전부터", "통과", "실패", "쪽",
+                           "바꾸기", "글", "시간", "걸음", "뒤", "결과", "증거", "차례", "설정", "자리", "파일", "출력", "단계", "차이", "기록", "사본", "고정본", "방식", "대상"],
+                    verbs: ["돌", "통과", "약", "고치", "고칩", "일하기", "보", "없", "띄", "막", "그대로", "출발", "바꾸", "바꿔", "쓸", "찾", "끊", "망", "샌드박스",
+                            "실패", "지나", "넘", "거치", "다시", "모두", "늘", "결과", "부르", "스스로", "틀린", "반례", "전", "바뀌", "바뀐", "약해"]),
+    "단위": WordRule(next: ["id", "폴더", "목록", "하나", "보고서", "보고", "티켓", "기록", "판정", "확인", "사이", "번호", "시작", "정의", "세션", "크기", "결과",
+                           "차례", "줄", "글", "칸", "자리", "근거", "가지", "작업", "커밋", "이름", "제목", "상태", "행", "단계", "전체", "n", "상한", "한도", "예상",
+                           "check", "종류"],
+                    verbs: ["시작", "끝", "넣", "빼", "뺍", "고르", "골", "건너", "맡", "합치", "합쳐", "묶", "가", "갑", "보", "없", "있", "남", "만들", "스토리",
+                            "다시", "이어", "하", "돌", "멈", "마치", "마친", "기다", "통과", "실패", "모두", "늘", "새로"]),
+    "카드": WordRule(next: ["id", "답", "글", "초안", "감", "목록", "하나", "종류"],
+                    verbs: ["묻", "물", "답", "보", "고르", "골", "넘", "남", "만들", "띄", "다시", "없", "있"]),
+    "상한": WordRule(next: [], verbs: ["닿", "넘", "가깝", "도달", "걸"]),
+    "원천": WordRule(next: ["항목", "자리", "칸", "키", "글"], verbs: ["쓰", "읽", "가져", "고르"]),
+    "탐침": WordRule(next: ["대상", "결과", "증거", "걸음", "카드"], verbs: ["돌", "다시", "걸", "통과"]),
+    "승격": WordRule(next: ["뒤", "병합", "단계", "때", "전"], verbs: ["기다", "하", "마치", "마친", "누르", "누를"]),
+    "하네스": WordRule(next: ["확인", "고치기", "고치", "바뀜", "정책", "자리", "사본", "기준", "지문", "읽기", "글", "파일", "변경", "쓰기", "검사", "끝"],
+                     verbs: ["고치", "바꾸", "바꿨", "바뀌", "바뀐", "읽", "보", "따르", "따름", "지키"]),
+]
+// 한 낱말 줄 앞에 와도 되는 말(꼬리표 글의 꾸밈말·앞 낱말)
+private let leftWords: Set<String> = [
+    "이", "그", "새", "한", "첫", "두", "각", "모든", "다음", "앞", "앞선", "뒤", "지금", "이번", "지난", "남은", "끝난", "빠진", "다른", "같은", "맡은", "도는",
+    "있는", "없는", "고친", "고른", "뺀", "넣은", "든", "본", "갈", "기대는", "마지막", "통과한", "실패한", "건너뛴", "멈춘", "버린", "합친", "바뀐", "바꾼", "남긴",
+    "어느", "의", "및", "또는", "곧", "그대로", "시간", "비용", "읽기", "합계", "크기", "쪽", "출발", "모델", "돌려주기", "기준", "저장소", "사용자", "바깥",
+    "대기열", "고정본으로",
+    // 영문 키·숫자 뒤에 띄어 쓴 조사("SHOP-1 에 단위", "c1 가 단위의")
+    "가", "을", "를", "은", "는", "에", "와", "과", "로", "으로", "에서",
+]
+// 수·단위가 붙은 앞말("30분 상한", "파일 200개 상한")
+private func countWord(_ t: String) -> Bool {
+    t.range(of: "^[0-9][0-9.,]*(분|초|개|시간|줄|번|차|%|%p|KB|MB|USD)?$", options: .regularExpression) != nil
+}
+// 가운뎃점으로 이어 쓴 꼬리표 목록("판정·하네스", "단위·카드·건너뜀")에서 뒤에 와도 되는 말
+private let listPartners = ["하네스", "프로젝트", "판정", "확인", "단위", "할", "카드", "질문", "건너뜀", "기록", "지시", "새", "시나리오", "탐침", "시험", "반례", "한도", "상한"]
+// 낱말 바로 뒤에 붙는 조사(한글이 이어지는 동안 통째로 견줌)
+private let wordParticles: Set<String> = [
+    "이", "가", "을", "를", "은", "는", "과", "와", "의", "도", "만", "로", "으로", "에", "에서", "에게", "에는", "에도", "에서는", "에서도", "으로는", "로는",
+    "으로도", "로도", "마다", "별", "별로", "부터", "까지", "보다", "이나", "나", "이며", "이고", "라", "이라", "라는", "이라는", "라고", "이라고", "처럼",
+    "이면", "면", "이라도", "라도", "들", "들이", "들을", "들은", "들의", "들에", "들도", "만큼", "뿐",
+    "부터의", "부터로", "부터는", "까지의", "에서의", "으로의", "로의", "과의", "와의", "대로", "이란", "란",
+]
+// 절의 첫머리로 보는 앞 글자(이 글자 뒤 빈칸 다음이나 바로 다음)
+private let clauseMarks: Set<Character> = ["(", "[", "{", "\n", ".", ":", "·", ",", ";", "-", "!", "?", "'", "\"", "「", "『", "“", "‘", ">", "<", "|", "=", "、", "→"]
+// 묶은 조각이어도 꼬리표 글로 보는 것(보드 글이 따옴표로 묶은 상태 이름)
+private let quotedLabels: Set<String> = ["상한에서 멈춤"]
 
 // 건너뛸 조각 — [lo, hi) 글자 차례. path 는 경로·파일 꼴 낱말(표의 말이 통째로 품으면 바꿔도 됨)
 struct APScreenGuard: Equatable {
@@ -131,7 +192,8 @@ func apScreenGuards(_ s: [Character], keep: [[Character]]) -> [APScreenGuard] {
         var j = i + 1
         while j < n, s[j] != close, multiLine.contains(c) || s[j] != "\n" { j += 1 }
         if j < n, s[j] == close {
-            out.append(APScreenGuard(lo: i, hi: j + 1, path: false)); i = j + 1
+            if !quotedLabels.contains(String(s[(i + 1)..<j])) { out.append(APScreenGuard(lo: i, hi: j + 1, path: false)) }
+            i = j + 1
         } else if openToLineEnd.contains(c) {
             var e = i
             while e < n, s[e] != "\n" { e += 1 }
@@ -157,6 +219,49 @@ private func blocked(_ a: Int, _ b: Int, _ gs: [APScreenGuard]) -> Bool {
     gs.contains { g in g.lo < b && a < g.hi && !(g.path && a <= g.lo && g.hi <= b) }
 }
 
+// 글자 하나가 띄어쓰기·문장 부호가 아닌 낱말 글자인가(한글·영문·숫자)
+private func wordChar(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+
+// 한 낱말 줄 W([i, i+len))가 정한 구절인가
+private func wordOK(_ s: [Character], _ i: Int, _ len: Int, _ rule: WordRule, _ gs: [APScreenGuard]) -> Bool {
+    let n = s.count, j = i + len
+    // 뒤: 조사(한글이 이어지는 동안)
+    var k = j
+    while k < n, hangul(s[k]) { k += 1 }
+    let tail = String(s[j..<k])
+    if !tail.isEmpty && !wordParticles.contains(tail) { return false }   // 다른 낱말의 일부(카드사·원천징수·단위테스트)
+    // 그 뒤의 낱말(빈칸 하나 건너)
+    func token(from a: Int) -> String {
+        var e = a
+        while e < n, wordChar(s[e]) { e += 1 }
+        return String(s[a..<e])
+    }
+    let spaced = k < n && s[k] == " "
+    let next = spaced ? token(from: k + 1) : ""
+    if tail.isEmpty, spaced {
+        if let f = next.first, f.isASCII, f.isNumber { return true }                       // ① 단위 3
+        if rule.next.contains(where: { next == $0 || (next.hasPrefix($0) && (wordParticles.contains(String(next.dropFirst($0.count))) || $0.count >= 2)) }) { return true }   // ②
+    }
+    // 가운뎃점 목록("판정·하네스")은 뒤 말이 꼬리표 목록일 때
+    if tail.isEmpty, k < n, s[k] == "·" {
+        let after = token(from: k + 1)
+        if listPartners.contains(where: { after.hasPrefix($0) }) { return true }
+    }
+    // ③ 조사·문장 부호·끝(빈칸 뒤 따옴표·괄호로 끼운 값이 와도) — 앞이 정한 앞말·첫머리·끼운 값 뒤이거나, 조사 뒤 풀이말이 정한 것
+    if tail.isEmpty, k < n, wordChar(s[k]) { return false }
+    if tail.isEmpty, spaced, !next.isEmpty { return false }
+    if !tail.isEmpty, spaced, rule.verbs.contains(where: { next.hasPrefix($0) }) { return true }
+    var b = i - 1
+    while b >= 0, s[b] == " " { b -= 1 }
+    if b < 0 { return true }
+    if clauseMarks.contains(s[b]) || gs.contains(where: { $0.hi == b + 1 }) { return true }
+    guard b < i - 1 else { return false }   // 빈칸 없이 붙은 앞 글자(영문·숫자)
+    var a = b
+    while a > 0, wordChar(s[a - 1]) { a -= 1 }
+    let left = String(s[a...b])
+    return leftWords.contains(left) || countWord(left)
+}
+
 // 화면 낱말로 — keep 은 쓰는 곳이 끼운 사람·모델의 글(할 일 제목·까닭·인용 등). 빈 글·앞뒤 빈칸만 다른 값은 같은 것으로 본다
 public func apScreenWords(_ text: String, keep: [String] = []) -> String {
     var s = Array(text)
@@ -167,11 +272,13 @@ public func apScreenWords(_ text: String, keep: [String] = []) -> String {
         let gs = apScreenGuards(s, keep: keeps)
         let ob = batchim(o.last), nb = batchim(nw.last)
         let fix = ob != nil && nb != nil && (ob!.has != nb!.has || ob!.rieul != nb!.rieul)
+        let rule = wordRules[old]
         var out: [Character] = []
         out.reserveCapacity(s.count + 8)
         var i = 0
         while i < s.count {
-            guard s[i] == o[0], i + o.count <= s.count, Array(s[i..<(i + o.count)]) == o, !blocked(i, i + o.count, gs) else {
+            guard s[i] == o[0], i + o.count <= s.count, Array(s[i..<(i + o.count)]) == o, !blocked(i, i + o.count, gs),
+                  i == 0 || !hangul(s[i - 1]), rule.map({ wordOK(s, i, o.count, $0, gs) }) ?? true else {
                 out.append(s[i]); i += 1; continue
             }
             out += nw
