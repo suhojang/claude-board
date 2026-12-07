@@ -8,26 +8,33 @@ struct IntoTreeRow: Row {
     let note: String
     let checkout: APIntoCheckout
     let needed: Bool
-    let status: String?            // 가짜 status 출력(nil 이면 실패)
+    let status: APGitRead          // 가짜 status 결과(제한 시간 읽기)
     let want: APIntoTree
     let called: Bool               // status 를 불렀는가(확인을 지나지 못한 자리·합칠 것이 없으면 부르지 않는다)
 }
 
+private let clean = APGitRead.done(code: 0, out: "")
 private let intoTreeRows: [IntoTreeRow] = [
-    .init(note: "걸린 작업 트리 없음", checkout: .none, needed: true, status: "", want: APIntoTree(), called: false),
-    .init(note: "확인에 걸리면 모름·잠금(status 를 부르지 않음)", checkout: .unknown(path: "/w/a/inner", why: "X 라"), needed: true, status: "",
+    .init(note: "걸린 작업 트리 없음", checkout: .none, needed: true, status: clean, want: APIntoTree(), called: false),
+    .init(note: "확인에 걸리면 모름·잠금(status 를 부르지 않음)", checkout: .unknown(path: "/w/a/inner", why: "X 라"), needed: true, status: clean,
           want: APIntoTree(path: "/w/a/inner", unknown: "X 라"), called: false),
-    .init(note: "같은 가지가 둘에 걸림(자리 없음)도 모름·잠금", checkout: .unknown(path: nil, why: "Y 어"), needed: true, status: "",
+    .init(note: "같은 가지가 둘에 걸림(자리 없음)도 모름·잠금", checkout: .unknown(path: nil, why: "Y 어"), needed: true, status: clean,
           want: APIntoTree(unknown: "Y 어"), called: false),
-    .init(note: "이미 들어 있으면(합칠 것 없음) 모름이어도 잠그지 않음", checkout: .unknown(path: "/w/x", why: "X 라"), needed: false, status: "",
+    .init(note: "이미 들어 있으면(합칠 것 없음) 모름이어도 잠그지 않음", checkout: .unknown(path: "/w/x", why: "X 라"), needed: false, status: clean,
           want: APIntoTree(path: "/w/x"), called: false),
-    .init(note: "확인을 지난 깨끗한 작업 트리", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: "",
+    .init(note: "확인을 지난 깨끗한 작업 트리", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: clean,
           want: APIntoTree(path: "/w/a"), called: true),
-    .init(note: "확인을 지난 작업 트리에 커밋하지 않은 변경", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: " M x.txt",
+    .init(note: "확인을 지난 작업 트리에 커밋하지 않은 변경", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: .done(code: 0, out: " M x.txt"),
           want: APIntoTree(path: "/w/a", dirty: true), called: true),
-    .init(note: "status 가 실패하면 더러움으로(엔진과 같은 닫힌 쪽)", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: nil,
+    .init(note: "status 가 0 이 아니게 끝나면 더러움으로(엔진과 같은 닫힌 쪽)", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: .done(code: 128, out: ""),
           want: APIntoTree(path: "/w/a", dirty: true), called: true),
-    .init(note: "합칠 것이 없으면 status 를 부르지 않음", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: false, status: " M x",
+    .init(note: "표준 오류가 있으면(읽지 못한 폴더) 더러움으로", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: .done(code: 0, out: "", err: "warning: could not open directory 'x/'"),
+          want: APIntoTree(path: "/w/a", dirty: true), called: true),
+    .init(note: "띄우지 못하면 더러움으로", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: .failed,
+          want: APIntoTree(path: "/w/a", dirty: true), called: true),
+    .init(note: "제한 시간이 넘으면(FIFO 등) 모름·잠금", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: true, status: .timedOut,
+          want: APIntoTree(path: "/w/a", unknown: "git 읽기가 10초 안에 끝나지 않아"), called: true),
+    .init(note: "합칠 것이 없으면 status 를 부르지 않음", checkout: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"]), needed: false, status: .done(code: 0, out: " M x"),
           want: APIntoTree(path: "/w/a"), called: false),
 ]
 
@@ -98,11 +105,32 @@ private let discardRows: [DiscardTreeRow] = [
         #expect(apDiscardTree(head: r.head, discarding: r.discarding) == r.want)
     }
 
+    @Test("보드 확인 글의 판정을 엔진에 넘기고 지금 판정과 견주기(F5)")
+    func 판정맞추기() {
+        #expect(apDiscardTreeFlag(.remove) == "remove" && apDiscardTreeFlag(.keep("feat/T-2")) == "keep" && apDiscardTreeFlag(.keep(nil)) == "keep")
+        #expect(apDiscardTreeFlag(.refuse("x")) == nil)
+        #expect(apDiscardTreeAgrees(expected: "remove", now: [.remove]))
+        #expect(!apDiscardTreeAgrees(expected: "keep", now: [.remove]), "확인 글은 남긴다고 했는데 엔진은 지우려 함: 거절")
+        #expect(!apDiscardTreeAgrees(expected: "remove", now: [.keep("feat/T-2")]), "확인 글은 지운다고 했는데 엔진은 남기려 함: 거절")
+        #expect(apDiscardTreeAgrees(expected: "remove", now: []), "작업 트리가 이미 없으면 지울 것이 없어 맞음")
+        #expect(apDiscardTreeAgrees(expected: nil, now: [.remove]), "보드가 넘기지 않으면(명령줄) 보지 않음")
+        #expect(apDiscardTreeAgrees(expected: "keep", now: [.refuse("x")]), "모름은 따로 거절된다")
+    }
+
+    @Test("제한 시간 읽기 결과: 0 으로 끝나고 표준 오류가 없을 때만 글")
+    func 읽기결과() {
+        #expect(apGitReadText(.done(code: 0, out: "a\n")) == "a\n")
+        #expect(apGitReadText(.done(code: 0, out: "", err: "warning: x")) == nil)
+        #expect(apGitReadText(.done(code: 1, out: "a")) == nil)
+        #expect(apGitReadText(.timedOut) == nil && apGitReadText(.failed) == nil)
+        #expect(apLiveGitSeconds == 10)
+    }
+
     @Test("버리기 확인 글의 작업 트리 문장(긴 줄표 없음)")
     func 확인글() {
         let w = "/h/.claude-board/worktrees/r1/a"
         let rows: [(APDiscardTree, Int?, String)] = [
-            (.remove, 0, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경은 없습니다."),
+            (.remove, 0, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경은 없습니다(무시하는 파일은 세지 않음)."),
             (.remove, 3, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안의 커밋하지 않은 변경 3개도 함께 사라집니다."),
             (.remove, nil, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경이 있는지 확인하지 못했습니다(있으면 함께 사라집니다)."),
             (.keep("feat/T-2"), 2, "작업 트리(~/.claude-board/worktrees/r1/a)는 지금 feat/T-2 가 걸려 있어 남깁니다. 그 안의 커밋하지 않은 변경 2개도 그대로 둡니다."),

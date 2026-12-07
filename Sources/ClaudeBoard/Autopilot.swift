@@ -3101,9 +3101,83 @@ func apGit(_ args: [String], _ cwd: String, env: [String] = []) -> String? {
     return p.terminationStatus == 0 ? String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : nil
 }
 
+// 제한 시간이 있는 보드 git 읽기(2026-12-07 2차 최종 검토 2 N1, 규칙 APGitRead) — 모델이 쓸 수 있던 작업 폴더의 FIFO(.gitignore·.gitattributes·
+// 중첩 폴더의 .git/HEAD)를 git 이 열면 쓰는 쪽이 올 때까지 끝나지 않는다(막는 git 설정은 없음, 실측). apGit 과 같은 보호·env 로 띄우되 새 process group 에서
+// 돌리고(posix_spawn, Foundation Process 는 group 을 정할 수 없다), seconds 가 지나면 그 group 을 SIGKILL 로 끝내고 timedOut — 부르는 쪽은 모름으로 둔다.
+// 작업 폴더는 git -C 로 넘긴다(앱 전체의 작업 폴더를 바꾸지 않게). 물려받는 fd 는 표준 입출력 셋뿐(POSIX_SPAWN_CLOEXEC_DEFAULT)
+// 2차 최종 검토 3 사소함: 표준 오류도 받는다 — 읽지 못한 폴더(chmod 000)에서 status 는 경고를 표준 오류로만 내고 0 으로 끝나므로, 규칙(apStatusDirty·
+// apRevCount)이 표준 오류가 있으면 모름으로 본다. 기다리기(waitpid)가 EINTR 아닌 까닭으로 실패하면(ECHILD 등, 종료 코드를 모름) failed
+func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], seconds: Double = apLiveGitSeconds) -> APGitRead {
+    var fds: [Int32] = [0, 0], efds: [Int32] = [0, 0]
+    guard pipe(&fds) == 0 else { return .failed }
+    guard pipe(&efds) == 0 else { close(fds[0]); close(fds[1]); return .failed }
+    let (rd, wr) = (fds[0], fds[1]), (erd, ewr) = (efds[0], efds[1])
+    var fa: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&fa)
+    defer { posix_spawn_file_actions_destroy(&fa) }
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+    posix_spawn_file_actions_adddup2(&fa, wr, 1)
+    posix_spawn_file_actions_adddup2(&fa, ewr, 2)
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    posix_spawnattr_setflags(&attr, Int16(Int32(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT)))
+    posix_spawnattr_setpgroup(&attr, 0)
+    var all = sigset_t(); sigfillset(&all); posix_spawnattr_setsigdefault(&attr, &all)
+    var none = sigset_t(); sigemptyset(&none); posix_spawnattr_setsigmask(&attr, &none)
+    let argv = ["/usr/bin/git", "-C", cwd] + apGitHardenC + args
+    let envv = apGitEnv(env).map { "\($0.key)=\($0.value)" }
+    let cargv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
+    let cenv: [UnsafeMutablePointer<CChar>?] = envv.map { strdup($0) } + [nil]
+    defer { cargv.forEach { free($0) }; cenv.forEach { free($0) } }
+    var pid: pid_t = 0
+    let rc = posix_spawn(&pid, "/usr/bin/git", &fa, &attr, cargv, cenv)
+    close(wr); close(ewr)
+    guard rc == 0, pid > 0 else { close(rd); close(erd); return .failed }
+    // 읽기(표준 출력·표준 오류)와 기다리기는 따로 스레드에서(출력이 파이프 크기를 넘어도 막히지 않게). 셋 다 끝나야 done
+    final class Box: @unchecked Sendable { var data = Data(); var err = Data(); var status: Int32 = 0; var waited = false }
+    let box = Box(), done = DispatchGroup()
+    func drain(_ fd: Int32, _ put: @escaping @Sendable (UnsafePointer<UInt8>, Int) -> Void) {
+        done.enter()
+        DispatchQueue.global(qos: .utility).async {
+            var buf = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let n = read(fd, &buf, buf.count)
+                if n > 0 { buf.withUnsafeBufferPointer { put($0.baseAddress!, n) }; continue }
+                if n < 0, errno == EINTR { continue }
+                break
+            }
+            close(fd)
+            done.leave()
+        }
+    }
+    drain(rd) { box.data.append($0, count: $1) }
+    drain(erd) { box.err.append($0, count: $1) }
+    done.enter()
+    DispatchQueue.global(qos: .utility).async {
+        var st: Int32 = 0, r: pid_t
+        repeat { r = waitpid(pid, &st, 0) } while r < 0 && errno == EINTR
+        box.status = st; box.waited = r == pid
+        done.leave()
+    }
+    if done.wait(timeout: .now() + seconds) == .timedOut {
+        killpg(pid, SIGKILL)   // git 과 그 자식(같은 group)까지
+        _ = done.wait(timeout: .now() + 2)   // 끝낸 뒤 거두기(group 밖으로 나간 자식이 파이프를 쥐면 읽기 스레드는 남는다 — 결과는 이미 모름)
+        return .timedOut
+    }
+    guard box.waited else { return .failed }   // 기다리지 못함(ECHILD 등) — 종료 코드를 모른다(st 처음 값 0 을 깨끗으로 읽지 않게)
+    let st = box.status
+    // WIFEXITED·WEXITSTATUS(매크로는 Swift 에 오지 않는다)
+    let code: Int32 = (st & 0x7f) == 0 ? (st >> 8) & 0xff : 128 + (st & 0x7f)
+    return .done(code: code, out: String(decoding: box.data, as: UTF8.self), err: String(decoding: box.err, as: UTF8.self))
+}
+
 // 출발 준비 git 자리 확인의 진짜 어댑터(규칙 apPrepGitCheck, 다듬기 ⑬-1 ④) — 파일 시스템은 lstat 으로만(바로 가기를 따라가지 않음), git 설정은
 // git config --file --no-includes(저장소를 찾지 않게 / 에서, 보통 파일만 — FIFO 로 멈추지 않게), 색인은 확인을 지난 git 폴더로 박은 보호 git 으로만 읽는다
 struct APBoardPrepGit: APPrepGitWorld {
+    // 색인 읽기(ls-files·ls-tree)의 제한 시간(초) — 합치기 시트의 작업 트리 읽기만 준다(3.4.1, 2차 가지 d19ef56 과 같은 칸: 모델이 쓸 수 있던 git 폴더의
+    // 색인이 FIFO 여도 끝나게). nil 이면 지금처럼 제한 없이(출발 준비)
+    var limit: Double? = nil
     private func mode(_ p: String) -> mode_t? { var st = stat(); return lstat(p, &st) == 0 ? st.st_mode & S_IFMT : nil }
     func entry(_ dir: String) -> APGitEntry? {
         let p = (dir == "/" ? "" : dir) + "/.git"
@@ -3157,12 +3231,19 @@ struct APBoardPrepGit: APPrepGitWorld {
     }
     func submodules(top: String, pin: [String]) -> (gitlinks: [String], gitmodules: Bool)? {
         // pin: 확인한 git 폴더·공통 git 폴더·작업 트리와 늦은 받기·전송 프로토콜 막음(규칙 APPrepGit.pin, 보안 검토 고침 6·8)
-        let ls = apGitRun(["-c", "core.quotePath=false", "ls-files", "-s", "-z"], top, env: pin)
+        // 제한 시간이 있으면 넘었을 때 실패(-1)로 — 색인을 읽지 못한 것과 같이 닫힌 쪽
+        func run(_ args: [String]) -> (code: Int32, out: String) {
+            guard let t = limit else { return apGitRun(args, top, env: pin) }
+            guard case .done(let c, let o, _) = apGitTimed(args, top, env: pin, seconds: t) else { return (-1, "") }
+            return (c, o.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let ls = run(["-c", "core.quotePath=false", "ls-files", "-s", "-z"])
         guard ls.code == 0 else { return nil }
         // HEAD 의 .gitmodules 는 트리 줄만 본다(ls-tree — 부분 복제에서 빠진 blob 을 찾지 않게)
+        func some(_ args: [String]) -> Bool { let r = run(args); return r.code == 0 && !r.out.isEmpty }
         let gm = mode(top + "/.gitmodules") != nil
-            || !(apGit(["ls-files", "-s", "-z", "--", ".gitmodules"], top, env: pin) ?? "").isEmpty
-            || !(apGit(["ls-tree", "HEAD", "--", ".gitmodules"], top, env: pin) ?? "").isEmpty
+            || some(["ls-files", "-s", "-z", "--", ".gitmodules"])
+            || some(["ls-tree", "HEAD", "--", ".gitmodules"])
         return (apGitlinkPaths(lsFilesZ: ls.out), gm)
     }
 }
@@ -7365,32 +7446,6 @@ func apGitRun(_ args: [String], _ cwd: String, env: [String] = []) -> (code: Int
     return (p.terminationStatus, String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
-// apGit 과 같되 시간 상한(초)을 넘으면 끝내고 nil(모름). 모델이 쓸 수 있던 작업 트리의 status(추적하지 않는 파일까지)처럼 멈출 수 있는 읽기에 쓴다(3.4.1)
-func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], timeout: Double) -> String? {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-    p.arguments = apGitHardenC + args
-    p.currentDirectoryURL = URL(fileURLWithPath: cwd)
-    p.environment = apGitEnv(env)
-    let out = Pipe()
-    p.standardOutput = out
-    p.standardError = FileHandle.nullDevice
-    p.standardInput = FileHandle.nullDevice
-    let ended = DispatchSemaphore(value: 0)
-    p.terminationHandler = { _ in ended.signal() }
-    guard (try? p.run()) != nil else { return nil }
-    var d = Data()
-    let read = DispatchSemaphore(value: 0)
-    DispatchQueue.global(qos: .utility).async { d = out.fileHandleForReading.readDataToEndOfFile(); read.signal() }
-    if ended.wait(timeout: .now() + timeout) == .timedOut {
-        p.terminate()
-        _ = ended.wait(timeout: .now() + 2)
-        return nil
-    }
-    guard read.wait(timeout: .now() + 2) == .success, p.terminationStatus == 0 else { return nil }
-    return String(decoding: d, as: UTF8.self)
-}
-
 struct APDiffFile: Equatable { let path: String; let add: String; let del: String }
 
 // 이 실행의 작업 트리(따로 작업 트리 모드) — 버리기 확인 글에 쓴다(3.4.1, 규칙 apTreeHead·apDiscardTree)
@@ -7754,6 +7809,8 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         if busy != nil { return "엔진이 하는 중입니다" }
         if m.discarded.contains(source) { return "이미 버렸습니다" }
         if let p = m.promoted.first(where: { $0.source == source }) { return "\(p.into) 에 합쳐서 버릴 수 없습니다. 버리기는 합치기 전에만 합니다" }
+        // 3.4.1: 읽는 동안은 확인 글이 작업 트리를 지우는지 모른다 — 다 읽은 뒤에 누른다
+        if reading { return "가지를 읽는 중입니다" }
         // 3.4.1: 이 실행의 작업 트리에 무엇이 걸렸는지 읽지 못했으면 엔진이 버리지 않는다(규칙 apDiscardTree)
         for d in treeDecisions(source) { if case .refuse = d.decision { return apDiscardTreeText(path: d.path, decision: d.decision, dirty: nil, home: NSHomeDirectory()) } }
         return nil
@@ -7763,7 +7820,8 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         guard let m = v else { return [] }
         if source == "autopilot" { return m.run.work.isEmpty ? [] : [m.run.work] }
         guard source.hasPrefix("story:"), let s = m.stories.first(where: { $0.key == String(source.dropFirst(6)) }) else { return [] }
-        return Set(s.pairs.filter { $0.repo == repo }.map(\.branch))
+        // 엔진은 이 실행이 끝난 뒤 같은 이름으로 다시 만들어진 가지(foreign)를 남긴다 — 같은 기준으로(3.4.1 F5)
+        return Set(s.pairs.filter { $0.repo == repo && !foreign.contains($0.repo + "|" + $0.branch) }.map(\.branch))
     }
     // 버리기가 이 실행의 작업 트리를 어떻게 할지(3.4.1, 엔진 discard 와 같은 규칙 apDiscardTree): 버리는 가지가 걸려 있을 때만 작업 트리째 지운다
     func treeDecisions(_ source: String) -> [(path: String, decision: APDiscardTree, dirty: Int?)] {
@@ -7786,8 +7844,12 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         engine(args, what: "\(st.into) ← \(st.from)")
     }
     func discard(_ story: String?) {
-        guard discardLock(story.map { "story:" + $0 } ?? "autopilot") == nil else { return }
-        engine(["finish", dir, "discard"] + (story.map { ["--story", $0] } ?? []), what: story.map { "스토리 \($0) 버리기" } ?? "버리기")
+        let source = story.map { "story:" + $0 } ?? "autopilot"
+        guard discardLock(source) == nil else { return }
+        // 확인 글에 쓴 작업 트리 판정을 엔진에 넘긴다 — 엔진이 지금 정한 판정과 다르면 아무것도 바꾸지 않는다(3.4.1 F5, 규칙 apDiscardTreeFlag)
+        let flags = Set(treeDecisions(source).compactMap { apDiscardTreeFlag($0.decision) })
+        engine(["finish", dir, "discard"] + (story.map { ["--story", $0] } ?? []) + (flags.count == 1 ? ["--tree", flags.first!] : []),
+               what: story.map { "스토리 \($0) 버리기" } ?? "버리기")
     }
     func cleanup(_ story: String, unmerged: Bool) {
         engine(["finish", dir, "cleanup", "--story", story] + (unmerged ? ["--unmerged"] : []),
@@ -7830,7 +7892,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             var intoMemo: [String: APIntoCheckout] = [:]
             func checkout(_ r: String, _ into: String) -> APIntoCheckout {
                 if let c = intoMemo[r + "\u{0}" + into] { return c }
-                let c = apIntoCheckout(repo: r, into: into, list: lists[r], world: APBoardPrepGit(), records: gitRec, home: NSHomeDirectory())
+                let c = apIntoCheckout(repo: r, into: into, list: lists[r], world: APBoardPrepGit(limit: apLiveGitSeconds), records: gitRec, home: NSHomeDirectory())
                 intoMemo[r + "\u{0}" + into] = c
                 return c
             }
@@ -7854,8 +7916,8 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                 }
                 heads[r] = hs
                 have[r] = Set(hs.keys)
-                // worktree list 는 공통 보호로만(작업 트리 자리를 GIT_DIR 로 박지 않는다). -z: 경로를 그대로 한 줄로(3.4.1)
-                if let l = apGit(["worktree", "list", "--porcelain", "-z"], r) { lists[r] = l }
+                // worktree list 는 공통 보호로만(작업 트리 자리를 GIT_DIR 로 박지 않는다). -z: 경로를 그대로 한 줄로, 제한 시간(잠금 까닭 파일이 FIFO 여도 끝나게, 3.4.1)
+                if let l = apGitReadText(apGitTimed(["worktree", "list", "--porcelain", "-z"], r)) { lists[r] = l }
             }
             // 엔진 finish 와 같은 기준: 실행 끝의 머리와 지금 머리가 다르면 이 실행의 가지가 아니다
             for s in m.stories {
@@ -7876,9 +7938,10 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             var trees: [String: APTreeInfo] = [:]
             for (w, r) in runWorktree where FileManager.default.fileExists(atPath: w) {
                 var dirty: Int?
-                let c = apPrepGit(w, records: gitRec)
+                let c = apPrepGitCheck(w, world: APBoardPrepGit(limit: apLiveGitSeconds), records: gitRec, home: NSHomeDirectory())
+                // 셈은 끝났고 0 으로 끝났고 표준 오류가 없을 때만(읽지 못한 폴더는 표준 오류만 내고 0 으로 끝난다 — 모름)
                 if c.block == nil, c.top == apCanonical(w),
-                   let out = apGitTimed(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], w, env: c.pin, timeout: 10) {
+                   let out = apGitReadText(apGitTimed(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], w, env: c.pin)) {
                     dirty = out.split(separator: "\n").count
                 }
                 trees[w] = APTreeInfo(repo: r, head: apTreeHead(path: w, list: lists[r], world: APBoardPrepGit()), dirty: dirty)
@@ -7945,7 +8008,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         if p.state != "same" { p.files = numstat(r, ih, sh, env: env) }
         // 받는 가지가 걸린 작업 트리의 더러움(엔진 mergeRefs 와 같은 판단). 이미 들어 있으면(same) 그 자리를 보지 않는다
         let t = apIntoTree(checkout, needed: p.state != "same") { w, pin in
-            apGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], w, env: pin)
+            apGitTimed(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], w, env: pin)
         }
         p.wt = t.path; p.wtDirty = t.dirty; p.wtUnknown = t.unknown
         if let bh = baseHead { p.withBase = Int(apGit(["rev-list", "--count", "\(ih)..\(bh)"], r, env: env) ?? "") ?? 0 }
@@ -8654,7 +8717,9 @@ struct APMergeSheet: View {
             if m.confirm == "discard:" + s.key {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("스토리 \(s.key) 의 가지를 지웁니다.").boardFont(APType.label, weight: .bold)
-                    apNote(where_ + "스토리 가지\(storyCount > 1 ? " \(storyCount)개" : "")와 작업 가지 \(mine.count - storyCount)개(합치지 못한 작업 가지 포함)가 사라지고 되돌릴 수 없습니다. "
+                    // 합치지 못한 작업 가지가 실제로 있을 때만 적는다(다 합친 스토리에 붙지 않게, 3.4.1)
+                    let unmergedLeft = s.tasks.filter { t in t.merge != "merged" && mine.contains { $0.repo == t.repo && $0.branch == t.branch } }.count
+                    apNote(where_ + "스토리 가지\(storyCount > 1 ? " \(storyCount)개" : "")와 작업 가지 \(mine.count - storyCount)개\(unmergedLeft > 0 ? "(합치지 못한 작업 가지 \(unmergedLeft)개 포함)" : "")가 사라지고 되돌릴 수 없습니다. "
                            + (m.treeDecisions(source).isEmpty ? "" : m.treeNotes(source) + " ") + "실행 기록은 지난 실행에 남습니다.")
                     HStack(spacing: 6) {
                         APButton(title: "지우기", role: .destructive, enabled: m.discardLock(source) == nil, axid: "ap-merge-discard-\(s.key)-yes") { m.discard(s.key) }

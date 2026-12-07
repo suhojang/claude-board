@@ -8,6 +8,21 @@
 // 파일 시스템·git 설정은 출발 준비 확인과 같은 포트(APPrepGitWorld)로만 본다 — 진짜 어댑터는 보드 APBoardPrepGit·엔진 EnginePrepGitWorld
 import Foundation
 
+// 보드가 제한 시간을 두고 돌린 git 읽기 하나의 결과와 제한 시간(초). 2차 가지(d19ef56) AutopilotRules/Branches.swift 의 APGitRead·apLiveGitSeconds 와
+// 같은 꼴이다 — 그 가지와 합칠 때 하나만 남긴다(보드 apGitTimed 도 같은 꼴). 모델이 쓸 수 있던 자리에 FIFO 가 있으면 git 이 그것을 열고 멈출 수 있어
+// 제한 시간이 지나면 그 git 과 자식(process group)을 끝내고 timedOut 으로 둔다. 표준 오류가 있거나 0 아닌 종료면 결과를 믿지 않는다(모름)
+public enum APGitRead: Equatable, Sendable {
+    case done(code: Int32, out: String, err: String = "")   // 끝남(종료 코드·표준 출력·표준 오류)
+    case timedOut                         // 제한 시간이 지나 끝냄
+    case failed                           // 띄우지 못함·기다리지 못함
+}
+public let apLiveGitSeconds: Double = 10
+// 끝났고 0 으로 끝났고 표준 오류가 비었을 때만 표준 출력, 아니면 모름(nil)
+public func apGitReadText(_ r: APGitRead) -> String? {
+    guard case .done(let code, let out, let err) = r, code == 0, err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return out
+}
+
 // git worktree list --porcelain -z 의 한 항목
 public struct APWorktreeEntry: Equatable, Sendable {
     public var path: String
@@ -49,9 +64,13 @@ public func apIntoCheckout(repo: String, into: String, list: String?, world: APP
     let hits = apParseWorktreeList(list).filter { $0.branch == into }
     guard let first = hits.first else { return .none }
     if hits.count > 1 {
-        return .unknown(path: nil, why: "\(into) 가 작업 트리 \(hits.count)곳(\(hits.map { apPrepShortPath($0.path, home: home) }.joined(separator: ", ")))에 함께 걸려 있어")
+        return .unknown(path: nil, why: "작업 트리 \(hits.count)곳(\(hits.map { apPrepShortPath($0.path, home: home) }.joined(separator: ", ")))에 함께 걸려 있어")
     }
     let w = first.path
+    // 그 자리(진짜 경로)가 목록에 한 번만 나와야 한다(다른 항목이 같은 자리를 다른 가지로 말하면 어느 쪽인지 모른다)
+    let wReal = world.real(w) ?? w
+    let same = apParseWorktreeList(list).filter { (world.real($0.path) ?? $0.path) == wReal }.count
+    if same > 1 { return .unknown(path: w, why: "같은 자리가 작업 트리 목록에 \(same)번 나와") }
     let own = apPrepGitCheck(repo, world: world, records: records, home: home)
     guard own.block == nil, let common = own.commonDir else {
         return .unknown(path: w, why: "저장소(\(apPrepShortPath(repo, home: home)))의 git 자리 확인을 지나지 못해")
@@ -61,29 +80,39 @@ public func apIntoCheckout(repo: String, into: String, list: String?, world: APP
     guard let top = c.top else { return .unknown(path: w, why: "없는 자리이거나 git 작업 트리가 아니라") }
     guard top == (world.real(w) ?? w) else { return .unknown(path: w, why: "작업 트리 뿌리가 아니라") }
     guard c.commonDir == common else { return .unknown(path: w, why: "이 저장소(\(apPrepShortPath(repo, home: home)))의 작업 트리가 아니라") }
+    // 고정할 git 폴더의 HEAD 가 정말 받는 가지여야 한다 — 목록의 가지 줄만 믿으면 다른 가지가 걸린 자리를 받는 가지 자리로 보고 그 자리에서 올릴 수 있다.
+    // 엔진은 올리기 직전에 같은 고정 env 로 symbolic-ref 를 다시 본다
+    guard let g = c.gitDir, world.isFile(g + "/HEAD"), world.text(g + "/HEAD")?.trimmingCharacters(in: .whitespacesAndNewlines) == "ref: refs/heads/" + into else {
+        return .unknown(path: w, why: "그 자리의 HEAD 가 \(into) 가 아니라")
+    }
     return .at(path: w, pin: c.pin)
 }
 
 // 모름의 문장(보드 잠금 까닭·엔진 거절 글이 앞뒤를 붙인다)
+// 자리를 모르면(목록을 못 읽음·두 곳 이상) 주어를 받는 가지로
 public func apIntoUnknownText(into: String, path: String?, why: String, home: String) -> String {
-    "받는 가지 \(into) 가 걸린 작업 트리\(path.map { "(\(apPrepShortPath($0, home: home)))" } ?? "")는 \(why) 확인하지 못했습니다"
+    guard let path else { return "받는 가지 \(into) 는 \(why) 그 작업 트리를 확인하지 못했습니다" }
+    return "받는 가지 \(into) 가 걸린 작업 트리(\(apPrepShortPath(path, home: home)))는 \(why) 확인하지 못했습니다"
 }
 
 // 합치기 미리 보기의 받는 가지 작업 트리 상태. needed 는 합칠 것이 있는가(이미 들어 있으면 그 자리를 보지 않는다).
-// status 는 확인을 지난 자리에서 박은 env 로 돌린 git status --porcelain(실패하면 nil — 더러움으로 본다, 엔진과 같은 닫힌 쪽)
+// status 는 확인을 지난 자리에서 박은 env 로 제한 시간을 두고 돌린 git status --porcelain. 시간이 넘으면 모름(잠금), 그 밖의 실패·표준 오류는
+// 더러움으로 본다(엔진과 같은 닫힌 쪽)
 public struct APIntoTree: Equatable, Sendable {
     public var path: String?
     public var dirty = false
     public var unknown: String?     // 확인하지 못한 까닭(있으면 합치기를 잠근다)
     public init(path: String? = nil, dirty: Bool = false, unknown: String? = nil) { self.path = path; self.dirty = dirty; self.unknown = unknown }
 }
-public func apIntoTree(_ c: APIntoCheckout, needed: Bool, status: (_ path: String, _ pin: [String]) -> String?) -> APIntoTree {
+public func apIntoTree(_ c: APIntoCheckout, needed: Bool, status: (_ path: String, _ pin: [String]) -> APGitRead) -> APIntoTree {
     switch c {
     case .none: return APIntoTree()
     case .unknown(let p, let why): return APIntoTree(path: p, unknown: needed ? why : nil)
     case .at(let p, let pin):
         guard needed else { return APIntoTree(path: p) }
-        return APIntoTree(path: p, dirty: !(status(p, pin) ?? "x").isEmpty)
+        let r = status(p, pin)
+        if case .timedOut = r { return APIntoTree(path: p, unknown: "git 읽기가 \(Int(apLiveGitSeconds))초 안에 끝나지 않아") }
+        return APIntoTree(path: p, dirty: !(apGitReadText(r) ?? "x").isEmpty)
     }
 }
 
@@ -117,12 +146,22 @@ public func apDiscardTree(head: APTreeHead, discarding: Set<String>) -> APDiscar
     }
 }
 
+// 보드가 확인 글에 쓴 판정을 엔진에 넘기는 글(finish discard --tree keep|remove)과 엔진이 지금 판정과 견주기(F5: 확인 글을 본 뒤 걸린 가지가 바뀌면
+// 글과 다른 일을 하지 않게). 엔진에 작업 트리 판정이 없으면(작업 트리가 없음) 지울 것이 없어 맞는 것으로 본다. refuse 는 따로 거절된다
+public func apDiscardTreeFlag(_ d: APDiscardTree) -> String? {
+    switch d { case .remove: return "remove"; case .keep: return "keep"; case .refuse: return nil }
+}
+public func apDiscardTreeAgrees(expected: String?, now: [APDiscardTree]) -> Bool {
+    guard let e = expected else { return true }
+    return now.compactMap(apDiscardTreeFlag).allSatisfy { $0 == e }
+}
+
 // 보드 버리기 확인 글의 작업 트리 문장. dirty: 그 안의 커밋하지 않은 변경 수(추적하지 않는 새 파일 포함, 확인하지 못했으면 nil)
 public func apDiscardTreeText(path: String, decision: APDiscardTree, dirty: Int?, home: String) -> String {
     let w = apPrepShortPath(path, home: home)
     switch decision {
     case .remove:
-        let d = dirty.map { $0 == 0 ? "그 안에 커밋하지 않은 변경은 없습니다." : "그 안의 커밋하지 않은 변경 \($0)개도 함께 사라집니다." }
+        let d = dirty.map { $0 == 0 ? "그 안에 커밋하지 않은 변경은 없습니다(무시하는 파일은 세지 않음)." : "그 안의 커밋하지 않은 변경 \($0)개도 함께 사라집니다." }
             ?? "그 안에 커밋하지 않은 변경이 있는지 확인하지 못했습니다(있으면 함께 사라집니다)."
         return "작업 트리(\(w))도 지웁니다. " + d
     case .keep(let b):

@@ -297,7 +297,7 @@ func worktreeListZ(_ entries: [(String, String?)]) -> String {
 // 저장소 r 의 따로 작업 트리(이름 n, 자리 w)
 func linkedTree(_ f: FakeGitFS, _ r: String, _ w: String, _ n: String) {
     f.put(w + "/.git", "gitdir: \(r)/.git/worktrees/\(n)\n")
-    f.put("\(r)/.git/worktrees/\(n)/gitdir", w + "/.git\n"); f.put("\(r)/.git/worktrees/\(n)/commondir", "../..\n"); f.put("\(r)/.git/worktrees/\(n)/HEAD")
+    f.put("\(r)/.git/worktrees/\(n)/gitdir", w + "/.git\n"); f.put("\(r)/.git/worktrees/\(n)/commondir", "../..\n"); f.put("\(r)/.git/worktrees/\(n)/HEAD", "ref: refs/heads/\(n)\n")
 }
 
 struct IntoRow: Row {
@@ -314,14 +314,29 @@ private let intoRows: [IntoRow] = [
           build: { $0.repo("/w/a") }, want: .none),
     .init(note: "떨어진 HEAD 항목은 받는 가지로 보지 않음", list: worktreeListZ([("/w/a", nil)]), build: { $0.repo("/w/a") }, want: .none),
     .init(note: "원래 작업 트리(저장소 뿌리)에 걸림: 확인을 지나 그 자리의 고정 env", list: worktreeListZ([("/w/a", "dev")]),
-          build: { $0.repo("/w/a") }, want: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"])),
+          build: { f in f.repo("/w/a"); f.files["/w/a/.git/HEAD"] = "ref: refs/heads/dev\n" }, want: .at(path: "/w/a", pin: ["GIT_DIR=/w/a/.git"])),
+    // F1: 목록의 가지 줄만 믿지 않는다 — 고정할 git 폴더의 HEAD 가 받는 가지여야 하고, 그 자리가 목록에 한 번만 나와야 한다
+    .init(note: "F1: 목록은 dev 라지만 그 자리의 HEAD 가 master 면 모름(그 자리에서 올리지 않음)", list: worktreeListZ([("/w/a", "dev")]),
+          build: { f in f.repo("/w/a"); f.files["/w/a/.git/HEAD"] = "ref: refs/heads/master\n" },
+          want: .unknown(path: "/w/a", why: "그 자리의 HEAD 가 dev 가 아니라")),
+    .init(note: "F1: 같은 자리가 목록에 두 번(master·dev) 나오면 모름", list: worktreeListZ([("/w/a", "master"), ("/w/a", "dev")]),
+          build: { f in f.repo("/w/a"); f.files["/w/a/.git/HEAD"] = "ref: refs/heads/dev\n" },
+          want: .unknown(path: "/w/a", why: "같은 자리가 작업 트리 목록에 2번 나와")),
+    .init(note: "F1: 바로 가기로 쓴 같은 자리도 한 자리로 세어 모름", list: worktreeListZ([("/w/a", "master"), ("/w/link", "dev")]),
+          build: { f in f.repo("/w/a"); f.files["/w/a/.git/HEAD"] = "ref: refs/heads/dev\n"; f.links["/w/link"] = "/w/a" },
+          want: .unknown(path: "/w/link", why: "같은 자리가 작업 트리 목록에 2번 나와")),
+    .init(note: "F1: HEAD 가 보통 파일이 아니면(바로 가기) 모름", list: worktreeListZ([("/w/a", "autopilot/r1"), ("/w/wt/dev", "dev")]),
+          build: { f in
+              f.repo("/w/a"); linkedTree(f, "/w/a", "/w/wt/dev", "dev"); f.files["/w/a/.git/worktrees/dev/HEAD"] = nil
+              f.put("/w/a/.git/refs/heads/dev", "0"); f.links["/w/a/.git/worktrees/dev/HEAD"] = "/w/a/.git/refs/heads/dev"
+          }, want: .unknown(path: "/w/wt/dev", why: "그 자리의 HEAD 가 dev 가 아니라")),
     .init(note: "저장소 밖 따로 작업 트리에 걸림: 그 작업 트리 git 폴더로 고정", list: worktreeListZ([("/w/a", "autopilot/r1"), ("/w/wt/dev", "dev")]),
           build: { f in f.repo("/w/a"); linkedTree(f, "/w/a", "/w/wt/dev", "dev") }, want: .at(path: "/w/wt/dev", pin: ["GIT_DIR=/w/a/.git/worktrees/dev"])),
     .init(note: "목록을 읽지 못하면 모름", list: nil, build: { $0.repo("/w/a") },
           want: .unknown(path: nil, why: "작업 트리 목록(git worktree list)을 읽지 못해")),
     .init(note: "같은 가지가 작업 트리 둘에 걸려 있으면 뒤 줄로 덮지 않고 모름", list: worktreeListZ([("/w/a", "dev"), ("/w/wt/dev", "dev")]),
           build: { f in f.repo("/w/a"); linkedTree(f, "/w/a", "/w/wt/dev", "dev") },
-          want: .unknown(path: nil, why: "dev 가 작업 트리 2곳(/w/a, /w/wt/dev)에 함께 걸려 있어")),
+          want: .unknown(path: nil, why: "작업 트리 2곳(/w/a, /w/wt/dev)에 함께 걸려 있어")),
     .init(note: "목록 항목이 작업 폴더 안 중첩 폴더(.git 파일 → 떨어진 git 폴더)면 모름", list: worktreeListZ([("/w/a", "autopilot/r1"), ("/w/a/inner", "dev")]),
           build: { f in
               f.repo("/w/a"); f.mkdir("/w/a/innergit/objects"); f.mkdir("/w/a/innergit/refs/heads"); f.put("/w/a/innergit/HEAD", "ref: refs/heads/dev\n")
@@ -369,7 +384,10 @@ private let intoRows: [IntoRow] = [
         let t = apIntoUnknownText(into: "dev", path: "/h/w/a/inner", why: "다른 저장소(~/w/a)의 작업 트리 안에 든 git 자리라", home: "/h")
         #expect(t == "받는 가지 dev 가 걸린 작업 트리(~/w/a/inner)는 다른 저장소(~/w/a)의 작업 트리 안에 든 git 자리라 확인하지 못했습니다")
         #expect(apIntoUnknownText(into: "dev", path: nil, why: "작업 트리 목록(git worktree list)을 읽지 못해", home: "/h")
-                == "받는 가지 dev 가 걸린 작업 트리는 작업 트리 목록(git worktree list)을 읽지 못해 확인하지 못했습니다")
+                == "받는 가지 dev 는 작업 트리 목록(git worktree list)을 읽지 못해 그 작업 트리를 확인하지 못했습니다")
+        // 낮음(디버거): 두 곳이면 주어가 겹치지 않게
+        #expect(apIntoUnknownText(into: "dev", path: nil, why: "작업 트리 2곳(~/w/a, ~/w/wt/dev)에 함께 걸려 있어", home: "/h")
+                == "받는 가지 dev 는 작업 트리 2곳(~/w/a, ~/w/wt/dev)에 함께 걸려 있어 그 작업 트리를 확인하지 못했습니다")
         #expect(!t.contains("—"))
     }
 }

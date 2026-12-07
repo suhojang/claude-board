@@ -16,7 +16,7 @@
 //                                                                   도는 엔진은 단위 판정 뒤·건너뛴 뒤·끝 정리 때 같은 틀(AutopilotRules)로 스스로 그린다
 //        claude-autopilot outbox <실행 폴더> list|post|skip|later|unskip [<글 id>…|--all]   올릴 글(4단계 ⑩-1, 보드 검수 화면이 부름)
 //        claude-autopilot connection check <연결 id> [--dev]          설정 › 연결의 연결 확인(읽기 요청 하나)
-//        claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>] | promote <가지> --into <가지> | discard [--story <키>]
+//        claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>] | promote <가지> --into <가지> | discard [--story <키>] [--tree keep|remove]
 //                                            | cleanup --story <키> [--unmerged]
 //                                                                   끝난 실행의 가지 승격과 합친 가지 지우기(사람이 부른다. 엔진이 스스로 부르지 않는다).
 //                                                                   --story 는 그 스토리가 가지를 만든 모든 저장소에 대해 먼저 다 보고 한다.
@@ -825,6 +825,14 @@ func harnessSnapshot(_ folders: [String], to dir: String) -> [String: Any] {
     return ["base": s.base, "files": s.files.count, "folders": folders, "copy": dir]
 }
 
+// 하네스 다시 재기의 진짜 어댑터(규칙 apHarnessGuard, 3.4.1): scanHarness 와 같은 자리·같은 지문(sha256/크기)
+struct EngineHarnessFiles: APHarnessFiles {
+    func scan(_ folders: [String]) -> [APHarnessMark] { scanHarness(folders).files.map(harnessMark) }
+}
+func harnessMark(_ f: [String: Any]) -> APHarnessMark {
+    APHarnessMark(folder: f["folder"] as? String ?? "", path: f["path"] as? String ?? "", mark: "\(f["sha256"] ?? "")/\(f["size"] ?? 0)")
+}
+
 // 끝에: 출발 때 없던 빈 .claude/.cc-writes 와 그것만 들어 있던 .claude 를 치우고, 다시 재어 출발 때와 견준다(사본·지문은 manifest 만 읽는다 — 고정 설정 없이도 된다)
 func harnessCheck(manifestDir dir: String) -> [String: Any]? {
     guard let m = readJSON(dir + "/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
@@ -1053,7 +1061,7 @@ func modelFileData(_ p: String) -> Data? {
     return nil
 }
 // git 꼴 자리 하나의 지문과 본 파일 수(훑기 상한에 센다). 폴더가 아니면(.git 파일·링크·FIFO 등) 그 표지 하나
-func gitPlaceDigest(_ p: String, budget: inout Int) -> (digest: String, cost: Int, full: Bool) {
+func gitPlaceDigest(_ p: String, budget: inout Int, root: Bool = false) -> (digest: String, cost: Int, full: Bool) {
     var st = stat()
     guard lstat(p, &st) == 0 else { return ("none", 1, true) }
     guard st.st_mode & S_IFMT == S_IFDIR else { let m = fileMark(p, budget: &budget); return (m.mark, 1, m.full) }
@@ -1068,6 +1076,18 @@ func gitPlaceDigest(_ p: String, budget: inout Int) -> (digest: String, cost: In
             if names.count > 256 { lines.append("hooks/…\t\(names.count)"); full = false }   // 넘는 몫은 수만 — 다 본 것이 아니다
         } else {
             add("hooks", p + "/hooks")
+        }
+    }
+    // 뿌리 .git(원래 작업 트리 모드, 3.4.1 받침): 작업 트리 기록(worktrees/<이름> 의 gitdir·locked·commondir·config.worktree)도 본다 — HEAD 는 사람이
+    // 다른 작업 트리에서 가지를 바꾸면 바뀌므로 보지 않는다
+    var ws = stat()
+    if root, lstat(p + "/worktrees", &ws) == 0 {
+        if ws.st_mode & S_IFMT == S_IFDIR {
+            let names = ((try? fm.contentsOfDirectory(atPath: p + "/worktrees")) ?? []).sorted()
+            for w in names.prefix(256) { for f in ["gitdir", "locked", "commondir", "config.worktree"] { add("worktrees/\(w)/\(f)", p + "/worktrees/\(w)/\(f)") } }
+            if names.count > 256 { lines.append("worktrees/…\t\(names.count)"); full = false }
+        } else {
+            add("worktrees", p + "/worktrees")
         }
     }
     return ("dir:" + sha256(Data(lines.joined(separator: "\n").utf8)), cost, full)
@@ -1092,10 +1112,10 @@ func gitPlaces(_ roots: [String], maxEntries: Int = 2_000_000, maxSec: Double = 
             if late() { return (out, false, "\(Int(maxSec))초 안에 다 훑지 못해") }
             let full = url.path, name = url.lastPathComponent
             if name == ".git" {
-                if full != base + "/.git" {
-                    let g = gitPlaceDigest(full, budget: &budget); out[full] = g.digest; n += g.cost; if !g.full { partial.append(full) }
-                    if Date().timeIntervalSince(t0) > maxSec { return (out, false, "\(Int(maxSec))초 안에 다 훑지 못해") }
-                }
+                // 뿌리 .git 도 본다(3.4.1 받침: 판정이 원래 작업 트리 모드의 config·hooks·worktrees 를 바꾸면 단위마다 알린다). 출발 때 기록에 없던 옛 실행은
+                // 견주는 쪽(checkGitPlaces·gitPlacesDrift)이 건너뛴다
+                let g = gitPlaceDigest(full, budget: &budget, root: full == base + "/.git"); out[full] = g.digest; n += g.cost; if !g.full { partial.append(full) }
+                if Date().timeIntervalSince(t0) > maxSec { return (out, false, "\(Int(maxSec))초 안에 다 훑지 못해") }
                 en.skipDescendants()
             } else if others.contains(full) {
                 en.skipDescendants()
@@ -1121,6 +1141,15 @@ func gitPlaces(_ roots: [String], maxEntries: Int = 2_000_000, maxSec: Double = 
 // 뿌리 밑에 모델이 만든 .git(설정에 filter 드라이버를 심은 것 등)이 있으면 뿌리 확인을 지나도 그 git 폴더로 돈다. git 을 부르지 않는 까닭은
 // rev-parse 도 그 .git 의 설정을 읽기 때문(읽기만 하지만 바꿔치기된 자리에서는 git 을 아예 돌리지 않는다).
 // 돌려주는 값: nil(뿌리까지 .git 없음, root 가 nil 이면 / 까지 없음), 아니면 까닭(찾은 자리, 또는 뿌리 밖으로 풀림)
+// 작업 폴더나 그 위에 git 자리(.git 폴더·파일·링크, git 폴더 꼴)가 있는가(파일 시스템으로만, 판정 샌드박스 3.4.1)
+func gitPlaceAbove(_ dir: String) -> Bool {
+    var d = canonical(dir)
+    while true {
+        if gitPlaceIn(d) != nil { return true }
+        if d == "/" || d.isEmpty { return false }
+        d = (d as NSString).deletingLastPathComponent
+    }
+}
 func strayGitDir(from dir: String, root: String?) -> String? {
     var d = canonical(dir)
     let stop = root.map(canonical)
@@ -2485,6 +2514,10 @@ final class Engine {
         run["takeover_last"] = t
         saveRun()
         event("board", apTakeoverEventText(d, unit: n))
+        // 사람이 돌려주기에서 받아들인 지금 하네스를 하네스 다시 재기의 새 기준으로(3.4.1)
+        if let m = readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] {
+            writePrivate(enginePrivate + "/harness/guard.json", Data(jsonText(["files": scanHarness(folders).files, "at": r3(now())], pretty: true).utf8))
+        }
         event("board", "자율주행에 돌려받았습니다. 같은 세션으로 단위 \(n) 을 이어 갑니다(판정은 모델 차례 뒤에).")
         setState("running", "단위 \(n)/\(total) 하는 중: \(title(n))")
         slotBeatAt = 0   // 멈출 선 자리를 곧 다시 잡는다(slotTick)
@@ -3113,19 +3146,20 @@ final class Engine {
     @discardableResult
     func checkGitPlaces(_ when: String) -> (drift: [String], complete: Bool, why: String?) {
         guard !repos.isEmpty else { return ([], true, nil) }
-        let scan = gitPlaces(repos.map(wt))
+        let scan0 = gitPlaces(repos.map(wt))
         var b = br
         guard let base = b["git_places"] as? [String: String] else {
             // 출발 때 기록이 없다(이 고침 전에 출발한 실행을 이어 감 등) — 지금 상태를 기준으로 잡고, 그 앞의 변화는 볼 수 없다고 남긴다
-            b["git_places"] = scan.places
+            b["git_places"] = scan0.places
             b["git_places_late"] = when
-            b["git_places_scan"] = ["complete": false, "why": "출발 때 기록 없음, \(when)부터 봄" + (scan.complete ? "" : " · \(scan.why ?? "")"), "when": when] as [String: Any]
+            b["git_places_scan"] = ["complete": false, "why": "출발 때 기록 없음, \(when)부터 봄" + (scan0.complete ? "" : " · \(scan0.why ?? "")"), "when": when] as [String: Any]
             br = b; saveRun()
             event("engine", "보안: 출발 때 작업 트리의 git 자리 기록이 없어 \(when)의 상태를 기준으로 잡았습니다. 그 앞에 생기거나 바뀐 git 자리는 알릴 수 없습니다.")
             return ([], false, "출발 때 기록 없음")
         }
         var seen = b["git_places_changed"] as? [[String: Any]] ?? []
         var found: [String] = []
+        let scan = (places: rootKnown(scan0.places, base), complete: scan0.complete, why: scan0.why)
         for (p, d) in scan.places.sorted(by: { $0.key < $1.key }) where base[p] != d {
             guard !seen.contains(where: { $0["path"] as? String == p && $0["digest"] as? String == d }) else { continue }
             seen.append(["path": p, "digest": d, "change": base[p] == nil ? "new" : "changed", "when": when, "at": r3(now())])
@@ -3147,11 +3181,17 @@ final class Engine {
         let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { $0.hasPrefix(home + "/") ? "~/" + $0.dropFirst(home.count + 1) : $0 }
         return (drift, scan.complete && late == nil, why.isEmpty ? nil : why)
     }
+    // 출발 때 기록에 뿌리 .git 이 없으면(이 고침 전에 출발한 실행) 뿌리 .git 은 견주지 않는다(새로 생긴 자리로 잘못 알리지 않게)
+    func rootKnown(_ places: [String: String], _ base: [String: String]) -> [String: String] {
+        let roots = Set(repos.map { canonical(wt($0)) + "/.git" })
+        return places.filter { base[$0.key] != nil || !roots.contains($0.key) }
+    }
     // 읽기만 하는 같은 견주기(보드가 탭을 열기 직전에 부르는 takeover-check — 도는 엔진의 run.json 을 쓰지 않는다)
     func gitPlacesDrift() -> (drift: [String], complete: Bool, why: String?) {
         guard !repos.isEmpty else { return ([], true, nil) }
         guard let base = br["git_places"] as? [String: String], br["git_places_late"] == nil else { return ([], false, "출발 때 기록 없음") }
-        let scan = gitPlaces(repos.map(wt))
+        let s0 = gitPlaces(repos.map(wt))
+        let scan = (places: rootKnown(s0.places, base), complete: s0.complete, why: s0.why)
         let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { $0.hasPrefix(home + "/") ? "~/" + $0.dropFirst(home.count + 1) : $0 }
         return (drift, scan.complete, scan.why)
     }
@@ -3171,6 +3211,13 @@ final class Engine {
         let g = unitGitWhy(n)
         let p = record ? checkGitPlaces("이어받기 전") : gitPlacesDrift()
         return apTakeoverGitBlock(gitWhy: g, drift: p.drift, complete: p.complete, scanWhy: p.why)
+    }
+    // 하네스 기준: 돌려받을 때 남긴 guard.json(사람이 받아들인 하네스), 없으면 출발 때 manifest.json. 둘 다 엔진 전용 폴더(모델·판정은 읽지도 쓰지도 못함)
+    func harnessGuardWhy() -> String? {
+        let hd = enginePrivate + "/harness"
+        guard let m = readJSON(hd + "/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
+        let src = readJSON(hd + "/guard.json") as? [String: Any] ?? m
+        return apHarnessGuard(base: (src["files"] as? [[String: Any]])?.map(harnessMark), folders: folders, files: EngineHarnessFiles())
     }
     func unitGitOK(_ n: Int) -> Bool {
         let r = repoOf(cwd(n))
@@ -3228,7 +3275,8 @@ final class Engine {
             out += [c + "/refs/replace", c + "/shallow", g + "/shallow"]
             for d in storyDirs where !writable.hasPrefix(d + "/") { out.append(c + "/refs/heads/" + d) }
             // 따로 작업 트리: 작업 트리 .git 파일과 그 작업 트리 git 폴더의 commondir·gitdir(git 폴더 바꿔치기 막기)
-            if let w = i["work_tree"] as? String { out += [w + "/.git", g + "/commondir", g + "/gitdir"] }
+            // locked: 작업 트리 목록이 읽는 잠금 까닭 파일(3.4.1 받침, FIFO 로 보드·엔진의 목록 읽기를 멈추지 않게)
+            if let w = i["work_tree"] as? String { out += [w + "/.git", g + "/commondir", g + "/gitdir", g + "/locked"] }
             // 원래 작업 트리 모드(git 폴더가 공통 git 폴더): 공통 git 폴더의 worktrees 도 막는다(3.4.1 받침, 판정 샌드박스와 같은 줄 apJudgeGitPlaces).
             // 단위 세션에서 git worktree add 는 이 줄 없이도 Claude Code 가 막고 commit 은 그대로 된다(2026-12-07 실측) — 잃는 일이 없다
             else if realPathLoose(g) == realPathLoose(c) { out.append(c + "/worktrees") }
@@ -3744,6 +3792,14 @@ final class Engine {
                     endUnit(n, "failed", "보안: 작업 폴더에서 도는 git 이 출발 때 git 폴더로 풀리지 않아 모델을 띄우지 않았습니다. 사람이 확인하세요.")
                     return
                 }
+                // 하네스 다시 재기(3.4.1, 규칙 apHarnessGuard): 출발 때(또는 돌려받을 때 사람이 받아들인) 하네스와 다르면 이 세션을 띄우지 않고 일시정지한다.
+                // 단위는 running·model 그대로 두어, 사람이 확인하고 재개하면 여기서 다시 본다
+                if let why = harnessGuardWhy() {
+                    event("engine", why)
+                    setState("paused", why)
+                    releaseSlot()
+                    return
+                }
                 let end = turn(n, &u, message: u["next_message"] as? String ?? msgRestart)
                 switch end {
                 case .finished:
@@ -3877,7 +3933,8 @@ final class Engine {
         // 엔진 전용 폴더(복원 전 백업 등)와 read_deny 는 파일 도구로도 읽지 못하게(샌드박스 denyRead 는 Read 도구를 막지 않는다)
         for p in engineDeny + readDenyPaths + modelReadDeny { denied += ["Read(/\(p)/**)", "Read(/\(p))", "Edit(/\(p)/**)"] }
         // 가지 보호는 파일 도구에도(Write 로 ref 파일을 고쳐 쓰는 길). 폴더 자리(스토리 가지 꼴)는 안까지
-        for p in protectDeny() { denied += ["Edit(/\(p))"] + (isDir(p) && !isLink(p) ? ["Edit(/\(p)/**)"] : []) }
+        // 폴더 자리는 /** 도(아직 없는 공통 worktrees 도 늘 — 3.4.1)
+        for p in protectDeny() { denied += ["Edit(/\(p))"] + ((isDir(p) && !isLink(p)) || p.hasSuffix("/worktrees") ? ["Edit(/\(p)/**)"] : []) }
         // 사용자 settings 는 읽지 않는다(--setting-sources project,local): 사용자 hook(알림 패널)·플러그인 hook 은 샌드박스 밖에서 돌고,
         // 사용자 허용 규칙의 WebFetch(domain:…) 는 샌드박스 네트워크 허용 목록에 합쳐져 고정한 목록을 넓힌다. ~/.claude/CLAUDE.md 도 함께 빠진다(실측)
         a += ["--setting-sources", "project,local"]
@@ -4397,7 +4454,8 @@ final class Engine {
                    checkPorts: def(n)["check_ports"] as? [Int] ?? [])
     }
     // 판정이 모델이 쓴 코드를 불러도 모델 세션보다 넓게 쓰거나 읽지 않게(규칙 apJudgeProfile). plain: 판정 미리 돌리기(출발 전, 가지 보호 자리 없음)
-    func judgeSandbox(_ n: Int, evidence: String, tmp: String, browser: Bool, plain: Bool) -> APJudgeSandbox {
+    // nil: 작업 폴더 위에 git 자리가 있는데 git 이 그 git 폴더를 풀지 못함(HEAD 가 깨짐 등) — git 폴더 자리를 막을 줄을 정할 수 없어 판정을 돌리지 않는다(3.4.1)
+    func judgeSandbox(_ n: Int, evidence: String, tmp: String, browser: Bool, plain: Bool) -> APJudgeSandbox? {
         let c = cwd(n)
         var write = [c] + writeRoots + [tmp]
         var deny = [dir, autopilotRoot(dev: false), autopilotRoot(dev: true), home + "/.claude", home + "/.claude.json",
@@ -4407,11 +4465,13 @@ final class Engine {
         // git 폴더 자리(규칙 apJudgeGitPlaces): 따로 작업 트리의 git 폴더(<원래>/.git/worktrees/<이름>)는 작업 폴더 밖이라 열되(색인 새로 쓰기 등)
         // 그 설정 자리는 막고, 원래 작업 트리 모드면 공통 git 폴더의 worktrees 를 막는다(3.4.1 판정 샌드박스 쓰기 범위 좁힘)
         let g = safeGit(["rev-parse", "--absolute-git-dir"], cwd: c).trimmingCharacters(in: .whitespacesAndNewlines)
-        if g.hasPrefix("/"), isDir(g) {
-            let cd = safeGit(["rev-parse", "--git-common-dir"], cwd: c).trimmingCharacters(in: .whitespacesAndNewlines)
-            let common = cd.isEmpty ? nil : cd.hasPrefix("/") ? cd : c + "/" + cd
-            let places = apJudgeGitPlaces(work: realPathLoose(c), gitDir: realPathLoose(g), commonDir: common.flatMap { isDir($0) ? realPathLoose($0) : nil })
+        let cd = safeGit(["rev-parse", "--git-common-dir"], cwd: c).trimmingCharacters(in: .whitespacesAndNewlines)
+        let common = cd.isEmpty ? nil : cd.hasPrefix("/") ? cd : c + "/" + cd
+        if g.hasPrefix("/"), isDir(g), let cm = common, isDir(cm) {
+            let places = apJudgeGitPlaces(work: realPathLoose(c), gitDir: realPathLoose(g), commonDir: realPathLoose(cm))
             write += places.write; deny += places.deny
+        } else if gitPlaceAbove(c) {
+            return nil
         }
         deny += scenarioSources()   // 모든 단위의 시나리오 원본(작업 폴더 쪽)도 판정이 고치지 않게
         let readDeny = engineDeny + readDenyPaths + modelReadDeny
@@ -4469,7 +4529,10 @@ final class Engine {
             }
             env["CLAUDE_BOARD_PRIVATE_DIR"] = nil   // 엔진 전용 폴더는 판정 샌드박스가 읽지 못한다
             env["TMPDIR"] = tmp + "/"; env["MAC_CHROMIUM_TMPDIR"] = tmp
-            let (text, skipped) = apJudgeProfile(judgeSandbox(n, evidence: sev, tmp: tmp, browser: s.kind == "browser", plain: plain))
+            guard let sb = judgeSandbox(n, evidence: sev, tmp: tmp, browser: s.kind == "browser", plain: plain) else {
+                return refuse("보안: 작업 폴더의 git 폴더를 git 이 풀지 못해(HEAD 가 깨졌을 수 있음) 판정 샌드박스를 정할 수 없어 판정을 돌리지 않았습니다. 사람이 확인하세요")
+            }
+            let (text, skipped) = apJudgeProfile(sb)
             if !skipped.isEmpty, !plain { event("engine", "판정 샌드박스에 나타낼 수 없는 경로 \(skipped.count)곳을 뺐습니다(\(skipped.prefix(2).joined(separator: ", ")))") }
             let pf = sev + "/sandbox.sb"
             try? fm.removeItem(atPath: pf)
@@ -4599,7 +4662,7 @@ func usage() -> Never {
              보고서 다시 그리기(모델 0): 실행 폴더의 report.html·units/<n>/report.html. --out 이면 실행 보고서 하나만 그 파일에(- 는 표준 출력)
            claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>]
            claude-autopilot finish <실행 폴더> promote <가지> --into <가지>
-           claude-autopilot finish <실행 폴더> discard [--story <키>]
+           claude-autopilot finish <실행 폴더> discard [--story <키>] [--tree keep|remove]
            claude-autopilot finish <실행 폴더> cleanup --story <키> [--unmerged]
              끝난 실행의 가지 승격(사람이 부름): 자율주행 가지(Jira 실행은 스토리 가지)를 합치기·기존 가지 올리기·합치기 전에 버리기,
              Jira 스토리를 승격 차례의 마지막 가지(live)에 합친 뒤 이 실행이 만든 그 스토리의 가지 지우기(--unmerged: 합치지 못한 작업 가지도).
@@ -5919,7 +5982,7 @@ func cmdPrerun(_ args: [String]) -> Never {
 // 끝난 실행의 가지 승격(설계 2장 끝 "승격", 4장 finish). 사람이 명령으로만 부른다 — 엔진이 스스로 부르는 길은 없다.
 //   merge --into <가지> [--story <키>]   자율주행 가지(Jira 실행이면 --story 의 스토리 가지)를 <가지>로
 //   promote <가지> --into <가지>         기존 가지를 다음 가지로(live → master). 프로젝트 설정의 승격 차례가 있어야 한다
-//   discard [--story <키>]               어느 단계도 합치기 전에만 자율주행 가지(또는 그 스토리의 스토리·작업 가지)를 지운다
+//   discard [--story <키>] [--tree keep|remove]               어느 단계도 합치기 전에만 자율주행 가지(또는 그 스토리의 스토리·작업 가지)를 지운다. --tree 는 보드 확인 글의 작업 트리 판정(다르면 거절)
 //   cleanup --story <키> [--unmerged]    스토리를 승격 차례의 마지막 가지(live)에 합친 뒤 이 실행이 만든 그 스토리의 가지 가운데 거기 다 들어간 것을 지운다
 // 합치기는 받는 가지가 그대로면 앞으로 감기, 앞서 나갔으면 병합 커밋(merge-tree 로 체크아웃 없이), 충돌이면 하지 않는다. 받는 가지가 어느 작업 트리에
 // 걸려 있으면 그 작업 트리가 깨끗할 때만 그 자리에서 앞으로 감기(ff-only)로 올리고, 아니면 하지 않는다
@@ -5949,6 +6012,9 @@ func cmdFinish(_ args: [String]) -> Never {
         let v = rest[i + 1]; rest.removeSubrange(i...(i + 1)); return v
     }
     let into = opt("--into"), storyKey = opt("--story")
+    // discard 의 --tree keep|remove(3.4.1): 보드가 확인 글에 적은 작업 트리 판정. 엔진이 지금 정한 판정과 다르면 아무것도 바꾸지 않는다
+    let treeFlag = opt("--tree")
+    if let t = treeFlag, t != "keep", t != "remove" { usage() }
     guard var run = readJSON(dir + "/run.json") as? [String: Any] else { fail("run.json 을 읽지 못했습니다") }
     let root = apFinishRoot(flag: devFlag, runDev: run["dev"] as? Bool)
     if root.refuse { fail("이 실행은 설치판 뿌리에서 출발해 --dev 로는 합치거나 버리지 않습니다(기록 저장소·승격 차례가 다른 뿌리). --dev 없이 부릅니다.") }
@@ -6082,7 +6148,7 @@ func cmdFinish(_ args: [String]) -> Never {
         // 엔진 자신의 작업 트리에 걸린 가지는 먼저 작업 트리를 지워(force) 떼어 낸다. 다른 작업 트리에 걸린 것만 거부(모든 저장소를 먼저 본다).
         // 3.4.1(규칙 apDiscardTree): 엔진 작업 트리를 지우는 것은 버리는 가지가 거기 걸려 있을 때만이다. 다른 스토리·자율주행 가지가 걸려 있으면
         // 그 쪽의 커밋하지 않은 변경이 함께 사라지므로 작업 트리를 남기고, 걸린 것을 읽지 못하면 아무것도 지우지 않는다
-        var bad: [String] = [], drop: [String] = []
+        var bad: [String] = [], drop: [String] = [], treeNow: [APDiscardTree] = []
         for (r, x) in del {
             if let wt = checkedOut(r)[x], wt != (info[r] as? [String: Any])?["work_tree"] as? String {
                 bad.append("\(repoName(r)): \(x) 가 작업 트리(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요")
@@ -6091,12 +6157,17 @@ func cmdFinish(_ args: [String]) -> Never {
         for r in Set(del.map { $0.repo }).sorted() {
             guard let w = (info[r] as? [String: Any])?["work_tree"] as? String, isDir(w) else { continue }
             let wl = gitRun(["worktree", "list", "--porcelain", "-z"], cwd: r, withErr: false)
-            switch apDiscardTree(head: apTreeHead(path: w, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld()),
-                                 discarding: Set(del.filter { $0.repo == r }.map { $0.branch })) {
+            let decision = apDiscardTree(head: apTreeHead(path: w, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld()),
+                                         discarding: Set(del.filter { $0.repo == r }.map { $0.branch }))
+            treeNow.append(decision)
+            switch decision {
             case .remove: drop.append(r)
             case .keep(let on): print("  작업 트리를 남김: \(w)(" + (on.map { "\($0) 가 걸려 있어 다른 스토리·자율주행 가지의 작업일 수 있음" } ?? "버리는 가지가 걸려 있지 않음") + ")")
             case .refuse(let why): bad.append("\(repoName(r)): 작업 트리(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다")
             }
+        }
+        if !apDiscardTreeAgrees(expected: treeFlag, now: treeNow) {
+            bad.append("확인 글을 본 뒤 작업 트리에 걸린 가지가 바뀌어 확인 글(작업 트리 \(treeFlag == "remove" ? "지움" : "남김"))과 다르게 됩니다. 다시 보기 뒤 확인 글을 다시 보고 누릅니다")
         }
         if !bad.isEmpty { fail("버리지 않았습니다(아무것도 바꾸지 않음):\n" + bad.map { "  - " + $0 }.joined(separator: "\n")) }
         for r in drop { if let note = finishWorktreeRemove(r, info, force: true) { print("  " + note) } }
@@ -6242,7 +6313,10 @@ func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into
         if p.how != "same", case .unknown(let w, let why) = co {
             bad.append("\(repoName(r)): " + apIntoUnknownText(into: into, path: w, why: why, home: home) + ". 사람이 확인한 뒤 다시 합칩니다")
         }
-        if p.how != "same", let wt = p.wt {
+        // 그 자리의 HEAD 가 정말 받는 가지인가(규칙도 보지만 고정 env 로 git 에 다시 묻는다, 올리기 직전에 한 번 더)
+        if p.how != "same", let wt = p.wt, gitOut(["symbolic-ref", "-q", "HEAD"], cwd: wt, env: p.pin) != "refs/heads/" + into {
+            bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))의 HEAD 가 \(into) 가 아니라 합치지 않습니다. 사람이 확인한 뒤 다시 합칩니다")
+        } else if p.how != "same", let wt = p.wt {
             if !(gitOut(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], cwd: wt, env: p.pin) ?? "x").isEmpty {
                 bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))에 커밋하지 않은 변경이 있어 합치지 않습니다")
             } else if p.how == "ff" || p.tree != nil {
@@ -6270,7 +6344,11 @@ func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into
             head = c.out
         }
         if p.how != "same" {
-            let up = p.wt.map { gitRun(["merge", "--ff-only", "-q", head], cwd: $0, env: p.pin) }
+            if let w = p.wt, gitOut(["symbolic-ref", "-q", "HEAD"], cwd: w, env: p.pin) != "refs/heads/" + into {
+                no("\(into) 올리기: 작업 트리(\(w))의 HEAD 가 \(into) 가 아니라 올리지 않았습니다"); continue
+            }
+            // 서명 확인 설정(merge.verifySignatures)이 서명 프로그램을 부르지 않게 끈다(앞으로 감기만 하므로 확인할 서명이 없다)
+            let up = p.wt.map { gitRun(["-c", "merge.verifySignatures=false", "merge", "--ff-only", "-q", head], cwd: $0, env: p.pin) }
                 ?? gitRun(["update-ref", "-m", "autopilot \(id): finish \(p.src) into \(into)", "refs/heads/" + into, head, p.intoHead], cwd: p.repo)
             guard up.code == 0 else { no("\(into) 올리기: \(firstLine(up.out))"); continue }
             print("  합침: \(repoName(p.repo)) \(p.src) → \(into) (\(p.how == "ff" ? "앞으로 감기" : "병합 커밋") \(p.intoHead.prefix(7)) → \(head.prefix(7))\(p.wt == nil ? "" : ", 작업 트리도 함께"))")

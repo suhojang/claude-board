@@ -295,6 +295,11 @@ private let interpreterRows: [InterpreterRow] = [
           (subpath "/Users/a/.claude")
           (subpath "/W/repo/.git/hooks")
           (subpath "/W/repo/s/a.sh"))
+        ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
+        (deny file-write*
+          (literal "/W/repo")
+          (literal "/W/repo/.git")
+          (literal "/W/repo/s"))
         ;; 이번 증거 폴더(뒤 규칙이 이긴다)
         (allow file-write*
           (subpath "/Users/a/Library/Application Support/Claude Board Dev/autopilot/runs/r/units/1/evidence/check-0"))
@@ -324,24 +329,26 @@ private let interpreterRows: [InterpreterRow] = [
     func git폴더자리() {
         // 원래 작업 트리 모드(작업 폴더 = 저장소 뿌리): 쓰기 범위에 든 .git 의 worktrees 를 통째로 막는다
         let inPlace = apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
-        #expect(inPlace.write.isEmpty && inPlace.deny == ["/W/repo/.git/worktrees"])
+        #expect(inPlace.write.isEmpty && inPlace.deny == ["/W/repo/.git/HEAD", "/W/repo/.git/worktrees"])
         // 원래 작업 트리 모드에서 판정이 저장소 하위 폴더에서 돌면 .git 이 작업 폴더 밖이라 열리므로 그 설정 자리와 worktrees 를 함께 막는다
         let sub = apJudgeGitPlaces(work: "/W/repo/app", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
         #expect(sub.write == ["/W/repo/.git"])
-        #expect(sub.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info"].map { "/W/repo/.git/" + $0 } + ["/W/repo/.git/worktrees"])
+        #expect(sub.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info", "locked", "objects/info/alternates", "modules", "HEAD"].map { "/W/repo/.git/" + $0 }
+                + ["/W/repo/.git/worktrees"])
         // 따로 작업 트리 모드: 그 작업 트리의 git 폴더만 열고 설정 자리만 막는다(이전과 같음, 공통 worktrees 는 열리지 않아 막을 것이 없다)
         let wt = apJudgeGitPlaces(work: "/h/.claude-board/worktrees/r1/repo", gitDir: "/W/repo/.git/worktrees/repo", commonDir: "/W/repo/.git")
         #expect(wt.write == ["/W/repo/.git/worktrees/repo"])
-        #expect(wt.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info"].map { "/W/repo/.git/worktrees/repo/" + $0 })
-        // 공통 git 폴더를 모르면 이전과 같다
-        #expect(apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: nil).deny.isEmpty)
+        #expect(wt.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info", "locked", "objects/info/alternates", "modules", "HEAD"]
+                .map { "/W/repo/.git/worktrees/repo/" + $0 })
+        // 공통 git 폴더를 모르면 worktrees 는 막지 못한다(엔진은 이때 판정을 돌리지 않는다, F2) — HEAD 는 막는다
+        #expect(apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: nil).deny == ["/W/repo/.git/HEAD"])
     }
 
     @Test("프로필 골든(원래 작업 트리 모드): 쓰기 금지에 공통 git 폴더의 worktrees(3.4.1)")
     func 골든원래자리() {
         let places = apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
         let s = APJudgeSandbox(write: ["/W/repo", "/private/var/folders/x/T/claude-board-judge-r-1"] + places.write,
-                               denyWrite: ["/W/repo/.git/hooks", "/W/repo/.git/config"] + places.deny,
+                               denyWrite: ["/W/repo/.git/hooks", "/W/repo/.git/config", "/W/repo/.claude/settings.json", "/W/repo/.git/worktrees/*/config.worktree"] + places.deny,
                                evidence: "/R/runs/r/units/1/evidence/check-0", denyRead: [], socketDirs: [])
         let (text, skipped) = apJudgeProfile(s)
         #expect(skipped.isEmpty)
@@ -353,11 +360,43 @@ private let interpreterRows: [InterpreterRow] = [
         (deny file-write*
           (subpath "/W/repo/.git/hooks")
           (subpath "/W/repo/.git/config")
+          (subpath "/W/repo/.claude/settings.json")
+          (regex #"^/W/repo/\\.git/worktrees/[^/]+/config\\.worktree(/|$)")
+          (subpath "/W/repo/.git/HEAD")
           (subpath "/W/repo/.git/worktrees"))
+        ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
+        (deny file-write*
+          (literal "/W/repo")
+          (literal "/W/repo/.claude")
+          (literal "/W/repo/.git")
+          (literal "/W/repo/.git/worktrees")
+          (regex #"^/W/repo/\\.git/worktrees/[^/]+$"))
         ;; 이번 증거 폴더(뒤 규칙이 이긴다)
         (allow file-write*
           (subpath "/R/runs/r/units/1/evidence/check-0"))
         """))
+    }
+
+    @Test("막은 곳을 품은 폴더 잠금(3.4.1): 쓰기 범위 안 조상만·뿌리 포함·없는 자리 포함·글롭은 정확히 그 조각")
+    func 조상잠금() {
+        // 없는 .claude 자리로 새 폴더(안에 settings.json)를 옮겨 오는 길: .claude 자체를 잠근다(아직 없어도)
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/.claude/settings.json"]) == ["/W/repo", "/W/repo/.claude"])
+        // .git 을 옮겨 고치고 되돌리는 길: .git 과 그 위 쓰기 범위 뿌리를 잠근다
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/.git/config", "/W/repo/.git/worktrees"]) == ["/W/repo", "/W/repo/.git"])
+        // 하위 폴더의 하네스 자리: 그 하위 폴더까지 차례로
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/app/sub/.claude/hooks"]) == ["/W/repo", "/W/repo/app", "/W/repo/app/sub", "/W/repo/app/sub/.claude"])
+        // 쓰기 범위 밖 조상은 넣지 않는다(이미 막혀 있다)
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/R/autopilot/runs/r1", "/Users/a/.claude"]).isEmpty)
+        // 따로 작업 트리: 열린 git 폴더 자체를 잠근다(옮겨 gitdir·HEAD 를 고치는 길)
+        #expect(apJudgeAncestorLocks(write: ["/h/wt/r1/repo", "/W/repo/.git/worktrees/repo"], denyWrite: ["/W/repo/.git/worktrees/repo/gitdir", "/h/wt/r1/repo/.git"])
+                == ["/W/repo/.git/worktrees/repo", "/h/wt/r1/repo"])
+        // 글롭 조상은 정확히 그 조각만(하위 경로는 아님)
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/.git/modules/*/hooks"]) == ["/W/repo", "/W/repo/.git", "/W/repo/.git/modules", "/W/repo/.git/modules/*"])
+        #expect(apSBPLLiteral("/W/repo/.git/modules/*") == "(regex #\"^/W/repo/\\.git/modules/[^/]+$\")")
+        #expect(apSBPLLiteral("/W/repo/.claude") == "(literal \"/W/repo/.claude\")")
+        #expect(apSBPLLiteral("rel") == nil && apSBPLLiteral("/a\"b") == nil)
+        // 끝 빗금은 떼고 같은 자리는 한 번
+        #expect(apJudgeAncestorLocks(write: ["/W/repo/"], denyWrite: ["/W/repo/.git/config/", "/W/repo/.git/hooks"]) == ["/W/repo", "/W/repo/.git"])
     }
 
     @Test("증거 폴더 열기는 쓰기 금지보다 뒤에 온다(뒤 규칙이 이긴다)")
