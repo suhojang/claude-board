@@ -6355,14 +6355,36 @@ struct APStep2: View {
     @ViewBuilder private var prepTop: some View {
         if let b = band {
             bandView(b)
+            if !warnLines.isEmpty { warnBand(warnLines) }
             if !s.lines.isEmpty {
                 APFold(title: "준비 줄", summary: counts.text, axid: "ap-fold-prep", open: detailsBinding) { lineList }
             }
         } else if !s.lines.isEmpty {
             progress
+            if !warnLines.isEmpty { warnBand(warnLines) }
         } else {
             apNote("준비를 시작하지 않았습니다. 시작점 고르기에서 '다음'을 누르면 보드가 준비합니다.")
         }
+    }
+
+    // 알림 줄(warn) — 준비가 끝나면 노란 띠로 펼친 채 보인다(2차 검토 G4: 프로젝트 규칙 읽기 실패·점검 세션 실패·세트 이어 쓰기 실패가
+    // "알림 n" 칩 안에만 접혀 있었다. 옛 2단계 "사람이 볼 것"처럼 늘 보임). 출발은 막지 않는다
+    private var warnLines: [APPrepLine] { s.preparing ? [] : s.lines.filter { $0.state == "warn" } }
+    private func warnBand(_ ls: [APPrepLine]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(Image(systemName: "exclamationmark.triangle.fill")).boardFont(APType.label, weight: .bold).foregroundStyle(APColor.limit)
+                Text("준비 알림 \(ls.count)").boardFont(APType.heading, weight: .bold).fixedSize(horizontal: false, vertical: true)
+            }
+            apNote("출발을 막지는 않습니다. 까닭을 보고 정합니다.")
+            ForEach(ls) { l in failSection(l) }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(APColor.limit.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(APColor.limit.opacity(0.6), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ap-prep-warnband")
     }
 
     private var counts: (done: Int, total: Int, warn: Int, text: String) {
@@ -6460,7 +6482,7 @@ struct APStep2: View {
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.black.opacity(0.18)))
         .accessibilityElement(children: .contain)
     }
-    // 실패 줄 하나 — 이름·까닭·자세한 것. 못 읽은 링크(와이어프레임 출발 준비 ⑭)는 출발 전이라 사람이 고른다
+    // 실패·알림 줄 하나 — 이름·까닭·자세한 것(붉은 띠와 노란 띠가 함께 씀). 못 읽은 링크(와이어프레임 출발 준비 ⑭)는 출발 전이라 사람이 고른다
     private func failSection(_ l: APPrepLine) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -6469,7 +6491,7 @@ struct APStep2: View {
                 Spacer(minLength: 0)
             }
             let k = l.keep + s.screenKeep
-            if !l.note.isEmpty { Text(apScreenWords(l.note, keep: k)).boardFont(APType.body).foregroundStyle(APColor.fail).fixedSize(horizontal: false, vertical: true) }
+            if !l.note.isEmpty { Text(apScreenWords(l.note, keep: k)).boardFont(APType.body).foregroundStyle(l.state == "fail" ? APColor.fail : Color.primary).fixedSize(horizontal: false, vertical: true) }
             ForEach(Array(l.detail.prefix(8).enumerated()), id: \.offset) { _, d in
                 Text("· " + apScreenWords(d, keep: k)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -6520,7 +6542,7 @@ struct APStep2: View {
             }
             .padding(.leading, 2)
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(att && l.state == "warn" ? "ap-attn-\(l.id)" : "")
+            .accessibilityIdentifier(att && l.state == "warn" && s.preparing ? "ap-attn-\(l.id)" : "")   // 준비가 끝나면 노란 띠의 줄이 이 id
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -6833,11 +6855,19 @@ struct APQuestions: View {
         let cs = s.criticSummary
         if !s.lines.filter({ ["probe", "critic"].contains($0.id) }).isEmpty {
             let found = [probes > 0 ? "확인 방법 시험 \(probes)곳" : "", conf > 0 ? "점검 세션 확인 \(conf)" : "", unv > 0 ? "확인 안 됨 \(unv)" : "", rd > 0 ? "해석 \(rd)" : ""].filter { !$0.isEmpty }
+            // 점검 세션이 끝나지 않았거나(알림) 돌지 않았으면 "걸린 것 없음"(초록) 대신 그렇다고 보인다(2차 검토 G4)
+            let cl = s.lines.first { $0.id == "critic" }
+            let failed = cl?.state == "warn" && cs["ok"] as? Bool != true
+            let notRun = cl == nil || ["skip", "wait"].contains(cl?.state ?? "")
+            let running = cl?.state == "run"
+            let head = failed ? "점검 못 함: 점검 세션이 끝나지 않았습니다(까닭은 준비 알림에)" : running ? "점검 중" : notRun ? "점검 안 함" + ((cl?.note).map { $0.isEmpty ? "" : ": " + $0 } ?? "") : ""
+            let sumText = ([head].filter { !$0.isEmpty } + found).joined(separator: " · ")
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    APChip(text: "확인 방법 점검", color: probes + conf > 0 ? APColor.limit : APColor.ok, strong: true)
-                    apNote((found.isEmpty ? "걸린 것 없음" : found.joined(separator: " · "))
-                           + ((cs["model"] as? String).map { " · 점검 모델 \($0)(작성 \(cs["author_model"] as? String ?? "?"))" } ?? ""))
+                    APChip(text: "확인 방법 점검", color: probes + conf > 0 || failed ? APColor.limit : (notRun || running ? APColor.muted : APColor.ok), strong: true)
+                    apNote((sumText.isEmpty ? "걸린 것 없음" : sumText)
+                           + (failed ? "" : (cs["model"] as? String).map { " · 점검 모델 \($0)(작성 \(cs["author_model"] as? String ?? "?"))" } ?? ""),
+                           failed ? APColor.limit : .secondary)
                     if s.source != "topic", probes + conf > 0 {
                         APInfo(text: "이어 가기에는 확인 방법을 고칠 작성 세션이 없어, '확인 방법 고치기'는 그 할 일을 이번 실행에서 빼고 확인 놓침으로 남겨 다음 출발에서 고칩니다")
                     }
