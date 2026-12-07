@@ -361,6 +361,24 @@ private let aliveRows: [AliveRow] = [
         }
     }
 
+    // 2차 디버거 다시 재현 N3: 같은 경로를 다른 실행(b)이 쥔 동안 엔진이 꺼진 실행(a)의 중단 — 디버거 빌드(1eaa1cd)는 revive 가 같은 경로 확인에서 거절해
+    // 끝낼 길이 없었다(stopAsked 는 2709f3a 에서 들어옴). 다시 뜬 "중단만 하는 엔진"의 차례를 규칙으로 잇는다: 자리를 뺏지 않고(표 그대로) → 중단을 먼저 받고
+    // → 끝 정리는 작업 트리를 건드리지 않는다
+    @Test("N3: 같은 경로를 다른 실행이 쥔 꺼진 실행의 중단은 자리를 뺏지 않고 중단을 먼저 받아 작업 트리를 건드리지 않고 끝낸다")
+    func 중단만하는엔진() {
+        let home = "/Users/zz", c = MRClock(t: T)
+        let book = FakeClaimBook([claim("b", "/w/zz-toy-a")])
+        let probe = FakeProbe(views: ["b": v("running", engine: true), "a": v("running")])
+        let rc = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: book, readOnly: book, probe: probe, clock: c)
+        guard case .standDown = rc else { Issue.record("다른 실행의 자리를 뺏었다: \(rc)"); return }
+        #expect(book.rows.map(\.run) == ["b"], "중단만 하는 엔진은 자리 표를 바꾸지 않는다")
+        #expect(apReviveStep(rc, stopAsked: true) == .stop, "물러나기 전에 남은 중단을 받는다")
+        let check = apClaimPaths(run: "a", runDir: "/r/runs/a", label: "", pid: nil, paths: ["/w/zz-toy-a"], home: home, book: book, probe: probe, clock: c)
+        guard case .keep(let why) = apEndTouch(check, home: home) else { Issue.record("다른 실행이 도는데 작업 트리를 건드림"); return }
+        #expect(why.contains("(b, /w/zz-toy-a)") && why.contains("건드리지 않고 끝냅니다"))
+        #expect(book.rows.map(\.run) == ["b"], "읽기만 하는 확인도 표를 바꾸지 않는다")
+    }
+
     @Test("거의 같은 때 두 출발이 같은 경로를 잡으면 하나만 지나간다(앞 출발 명령이 도는 중)")
     func 같은때출발() async {
         for _ in 0..<20 {

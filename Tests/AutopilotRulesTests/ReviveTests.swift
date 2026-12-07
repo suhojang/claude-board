@@ -122,6 +122,12 @@ private let reviveRows: [ReviveRow] = [
     .init(note: "N2: 같은 경로를 다른 살아 있는 실행이 쥐었어도 남은 중단 요청이 있으면 올림(엔진이 중단을 받아 끝냄)", dir: devDir, flagDev: true,
           setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .busy(run: "zz-ap-b", path: home + "/w/toy", mine: home + "/w/toy"); $0.f.stop = true },
           outcome: .revived, has: "남은 중단 요청을 먼저 받아 실행을 끝냅니다", booted: true),
+    // 2차 디버거 다시 재현 N3: 중단만 하는 엔진을 올릴 때 다른 실행 때문에 작업 폴더를 건드리지 않는다고 적는다(디버거 빌드는 이 갈래 앞이라 거절됨)
+    .init(note: "N3: 같은 경로를 다른 실행이 쥐었고 남은 중단 요청 → 올리고 그 실행과 작업 폴더를 건드리지 않음을 적음", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .busy(run: "zz-dbg-same", path: home + "/w/toy", mine: home + "/w/toy"); $0.f.stop = true; $0.f.up = false },
+          outcome: .revived, has: "같은 경로에서 다른 자율주행이 돌고 있어(zz-dbg-same, ~/w/toy) 작업 폴더는 건드리지 않고", booted: true),
+    .init(note: "N3: 남은 중단 요청이 있고 같은 경로가 비었으면 그 글은 없음", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.stop = true }, outcome: .revived, has: "남은 중단 요청을 먼저 받아 실행을 끝냅니다.", booted: true),
     .init(note: "N2: 남은 중단 요청이 있고 엔진이 아직 잠금을 쥐지 않음", dir: devDir, flagDev: true,
           setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.stop = true; $0.f.up = false }, outcome: .revived, has: "곧 떠서 남은 중단 요청을 받아", booted: true),
     .init(note: "N2: 다시 띄운 글은 잇는다고 장담하지 않음(자리를 잡지 못하면 일시정지로 둠)", dir: devDir, flagDev: true,
@@ -165,6 +171,9 @@ private let reviveRows: [ReviveRow] = [
         #expect((x.fix?.contains("손으로") == true) == manual)
         #expect(x.manual == manual)   // 보드가 "⋯ 에서 중단" 안내를 바꾸는 표지(revive ⑤)
         #expect(!x.why.contains("—") && !(x.fix ?? "").contains("—"))   // 화면 글자에 긴 줄표를 쓰지 않는다
+        if r.note.hasPrefix("N3: 남은 중단 요청이 있고 같은 경로가 비었으면") { #expect(!x.why.contains("작업 폴더는 건드리지 않고")) }
+        // 같은 경로 거절은 중단으로 끝낼 길을 함께 알린다(N3 — 디버거 화면에서 거절 글만 남아 끝낼 길을 몰랐다)
+        if x.outcome == .refused, x.why.contains("같은 경로에서 다른 자율주행") { #expect(x.fix?.contains("⋯ 에서 중단") == true) }
     }
 
     @Test("LaunchAgent 꼴은 엔진 start 의 값 그대로")
