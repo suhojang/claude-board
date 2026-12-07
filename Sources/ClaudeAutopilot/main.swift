@@ -2117,6 +2117,8 @@ struct EngineTakeoverWorld: APTakeoverWorld {
     let harnessFolders: [String]
     let scenarioFiles: [String]
     let me: pid_t
+    // 한 번 잰 하네스 지문(3.4.1): 돌려주기 확인과 하네스 다시 재기의 새 기준이 같은 순간의 지문을 보게(잰 사이에 바뀐 것이 기준에 들지 않게)
+    var harnessSnapshot: [APHarnessMark]? = nil
     static func hex(_ s: String) -> Bool { s.range(of: "^[0-9a-f]{7,64}$", options: .regularExpression) != nil }
 
     func transcript(session: String, cwd: String, from: Int, max: Int) -> APTranscriptRead {
@@ -2166,15 +2168,14 @@ struct EngineTakeoverWorld: APTakeoverWorld {
         return r.code == 0 ? r.out.split(separator: "\0").map(String.init) : nil
     }
     func harness() -> [String: String] {
-        let s = scanHarness(harnessFolders)
         var out: [String: String] = [:]
-        for f in s.files {
-            let folder = f["folder"] as? String ?? "", rel = f["path"] as? String ?? ""
-            let key = harnessFolders.count > 1 ? (folder as NSString).lastPathComponent + "/" + rel : rel
-            out[key] = "\(f["sha256"] ?? "")/\(f["size"] ?? 0)"
-        }
+        for m in harnessSnapshot ?? EngineHarnessFiles().scan(harnessFolders) { out[harnessKey(m)] = m.mark }
         return out
     }
+    // 이어받기 표지의 하네스 열쇠(폴더가 여럿이면 끝 이름 + 경로). 지문 꼴은 harnessMark 와 같다(sha256/크기)
+    func harnessKey(_ m: APHarnessMark) -> String { harnessFolders.count > 1 ? (m.folder as NSString).lastPathComponent + "/" + m.path : m.path }
+    // 끝 이름이 겹치는 폴더가 있으면 이 열쇠로는 폴더를 가릴 수 없다
+    var harnessKeysAmbiguous: Bool { apHarnessMarkKeysAmbiguous(harnessFolders) }
     func scenarios() -> [String: String] {
         var out: [String: String] = [:]
         for p in scenarioFiles {
@@ -2489,7 +2490,11 @@ final class Engine {
             event("engine", "이어받기 표지가 없어 돌려받지 못했습니다. 사람이 확인하세요(중단하거나 멈추고 다시 출발).")
             return false
         }
-        let g = apGivebackCheck(mark: mark, accepted: Set(controlAccept), world: takeoverWorld())
+        // 하네스는 한 번만 재어 돌려주기 확인과 새 기준에 같은 지문을 쓴다(3.4.1)
+        var world = takeoverWorld()
+        let snap = EngineHarnessFiles().scan(world.harnessFolders)
+        world.harnessSnapshot = snap
+        let g = apGivebackCheck(mark: mark, accepted: Set(controlAccept), world: world)
         var t = run["takeover"] as? [String: Any] ?? [:]
         guard g.ok else {
             let cards = (try? JSONEncoder().encode(g.cards)).flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? [] as [Any]
@@ -2516,10 +2521,11 @@ final class Engine {
         event("board", apTakeoverEventText(d, unit: n))
         // 하네스 다시 재기의 새 기준(3.4.1, 규칙 apHarnessRebase): 이어받은 동안 바뀌어 돌려주기 카드로 사람이 받아들인 것만 지금 지문으로 바꾸고,
         // 이어받기 전에 이미 기준과 달랐던 것은 기준을 그대로 두어 다음 모델 세션 앞에서 다시 일시정지한다. 열쇠는 이어받기 표지(takeoverWorld)와 같은 꼴
-        if let m = readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any], let folders = m["folders"] as? [String], let base = harnessGuardBase() {
-            let many = (((run["harness"] as? [String: Any])?["folders"] as? [String]) ?? folders).count > 1
-            let rebased = apHarnessRebase(base: base, mark: mark.harness, now: EngineHarnessFiles().scan(folders),
-                                          markKey: { many ? ($0.folder as NSString).lastPathComponent + "/" + $0.path : $0.path })
+        // 표지의 열쇠가 폴더를 가릴 수 없으면(끝 이름이 같은 폴더) 기준을 바꾸지 않는다(닫힌 쪽 — 바뀐 하네스는 다음 모델 세션 앞에서 다시 일시정지)
+        if world.harnessKeysAmbiguous {
+            event("engine", "보안: 하네스 폴더 이름이 겹쳐 돌려받은 하네스를 새 기준으로 삼지 않았습니다. 하네스가 출발 때와 다르면 다음 모델 세션 앞에서 다시 일시정지합니다.")
+        } else if let base = harnessGuardBase() {
+            let rebased = apHarnessRebase(base: base, mark: mark.harness, now: snap, markKey: world.harnessKey)
             writePrivate(enginePrivate + "/harness/guard.json",
                          Data(jsonText(["files": rebased.map { ["folder": $0.folder, "path": $0.path, "mark": $0.mark] }, "at": r3(now())], pretty: true).utf8))
         }

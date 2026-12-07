@@ -66,6 +66,11 @@ public func apHarnessRebase(base: [APHarnessMark], mark: [String: String], now: 
     return out
 }
 
+// 이어받기 표지의 하네스 열쇠(폴더가 여럿이면 끝 이름 + 경로)로 폴더를 가릴 수 없는가 — 그러면 돌려받을 때 기준을 바꾸지 않는다(닫힌 쪽)
+public func apHarnessMarkKeysAmbiguous(_ folders: [String]) -> Bool {
+    Set(folders.map { ($0 as NSString).lastPathComponent }).count != folders.count
+}
+
 // 유스케이스: 모델 세션을 띄워도 되는가. 기준이 없으면(출발 때 지문이 없는 옛 실행) 보지 않는다. 바뀌었으면 일시정지 까닭 글
 public func apHarnessGuard(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles) -> String? {
     guard let base, !folders.isEmpty else { return nil }

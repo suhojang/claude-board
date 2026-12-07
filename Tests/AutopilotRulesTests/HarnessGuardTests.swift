@@ -81,6 +81,13 @@ private let guardRows: [GuardRow] = [
         #expect(r3 == [m("CLAUDE.md", "c0/1", "/w/x/app")])
     }
 
+    @Test("이어받기 표지 열쇠가 폴더를 가릴 수 없으면(끝 이름 겹침) 기준을 바꾸지 않을 것")
+    func 열쇠겹침() {
+        #expect(apHarnessMarkKeysAmbiguous(["/w/x/app", "/w/y/app"]))
+        #expect(!apHarnessMarkKeysAmbiguous(["/w/x/app", "/w/y/web"]))
+        #expect(!apHarnessMarkKeysAmbiguous(["/w/x/app"]))
+    }
+
     @Test("까닭 글은 세 곳까지와 나머지 수")
     func 글() {
         let base = (1...5).map { m(".claude/rules/r\($0).md", "a/1") }
