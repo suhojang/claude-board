@@ -5,7 +5,8 @@
 // 바꾸는 것은 보드·엔진·규칙이 정한 꼬리표 글뿐이다. 사람·모델이 쓴 글이 끼어 있으면 그 조각은 건너뛴다(2차 검토 G3: 할 일 제목 "경로 카드 오른쪽 클릭",
 // Jira 제목 "주식 상한가", 경로 src/카드/…·docs/판정 기준.md 까지 바뀌었다):
 // - 쓰는 곳이 알려 준 끼운 값(keep: 할 일 제목·모델이 쓴 까닭·사용자 하네스 글 등) — 글 안의 그 조각과 겹치는 바꿈은 하지 않는다
-// - 묶은 조각: 「…」·『…』·⟦…⟧(믿지 않는 자료 표시)·“…”·‘…’·`…`·"…"·'…'(ASCII 따옴표·백틱·“” ‘’ 는 같은 줄 안에서 닫힐 때만, 「『⟦ 는 닫히지 않으면 그 줄 끝까지)
+// - 묶은 조각: 「…」·『…』·⟦…⟧(믿지 않는 자료 표시)·«…»(사람이 친 요청, 확인 놓침)·“…”·‘…’·`…`·"…"·'…'(ASCII 따옴표·백틱·“” ‘’ 는 같은 줄 안에서
+//   닫힐 때만, 「『⟦« 는 닫히지 않으면 그 줄 끝까지, 안에 같은 묶음이 겹치면 바깥 닫는 글자까지 — 2차 최종 검토)
 // - 코드 울타리(```로 시작하는 줄부터 닫는 ``` 줄까지)와 인용 줄(앞 빈칸 뒤 > 로 시작하는 줄)
 // - 경로·파일 꼴 낱말: 빈칸과 ( ) , · ; 、 로 가른 조각 가운데 / 나 \ 가 들었거나 ~ 로 시작하거나 이름.확장자(뒤에 :줄 번호)인 것.
 //   표의 말이 그 조각을 통째로 품으면(예 "하네스(CLAUDE.md·.claude/·.mcp.json)를") 정한 꼬리표 글이므로 바꾼다
@@ -136,10 +137,10 @@ struct APScreenGuard: Equatable {
     let lo: Int, hi: Int, path: Bool
 }
 
-private let pairs: [Character: Character] = ["「": "」", "『": "』", "⟦": "⟧", "“": "”", "‘": "’", "`": "`", "\"": "\"", "'": "'"]
-private let openToLineEnd: Set<Character> = ["「", "『", "⟦"]   // 닫히지 않으면 그 줄 끝까지(줄인 제목 "「긴 제목…")
-private let multiLine: Set<Character> = ["「", "『", "⟦"]       // 줄을 넘어 닫혀도 된다
-private let tokenStops: Set<Character> = ["(", ")", ",", "·", ";", "、", "「", "」", "『", "』", "⟦", "⟧", "“", "”", "‘", "’", "`", "\"", "'"]
+private let pairs: [Character: Character] = ["「": "」", "『": "』", "⟦": "⟧", "«": "»", "“": "”", "‘": "’", "`": "`", "\"": "\"", "'": "'"]
+private let openToLineEnd: Set<Character> = ["「", "『", "⟦", "«"]   // 닫히지 않으면 그 줄 끝까지(줄인 제목 "「긴 제목…")
+private let multiLine: Set<Character> = ["「", "『", "⟦", "«"]       // 줄을 넘어 닫혀도 되고, 안에 같은 묶음이 겹치면 바깥 닫는 글자까지(「카드 「단위」 화면」)
+private let tokenStops: Set<Character> = ["(", ")", ",", "·", ";", "、", "「", "」", "『", "』", "⟦", "⟧", "«", "»", "“", "”", "‘", "’", "`", "\"", "'"]
 
 private func isASCIILetter(_ c: Character?) -> Bool { c.map { $0.isASCII && $0.isLetter } ?? false }
 
@@ -189,8 +190,12 @@ func apScreenGuards(_ s: [Character], keep: [[Character]]) -> [APScreenGuard] {
         let c = s[i]
         guard let close = pairs[c] else { i += 1; continue }
         if c == "'", isASCIILetter(i > 0 ? s[i - 1] : nil), isASCIILetter(i + 1 < n ? s[i + 1] : nil) { i += 1; continue }   // don't 같은 생략 부호
-        var j = i + 1
-        while j < n, s[j] != close, multiLine.contains(c) || s[j] != "\n" { j += 1 }
+        var j = i + 1, depth = 0
+        while j < n, multiLine.contains(c) || s[j] != "\n" {
+            if multiLine.contains(c), s[j] == c { depth += 1 }                  // 겹친 같은 묶음(2차 최종 검토: 안쪽 닫는 글자에서 막기가 끝나지 않게)
+            else if s[j] == close { if depth == 0 { break }; depth -= 1 }
+            j += 1
+        }
         if j < n, s[j] == close {
             if !quotedLabels.contains(String(s[(i + 1)..<j])) { out.append(APScreenGuard(lo: i, hi: j + 1, path: false)) }
             i = j + 1
@@ -254,12 +259,22 @@ private func wordOK(_ s: [Character], _ i: Int, _ len: Int, _ rule: WordRule, _ 
     var b = i - 1
     while b >= 0, s[b] == " " { b -= 1 }
     if b < 0 { return true }
-    if clauseMarks.contains(s[b]) || gs.contains(where: { $0.hi == b + 1 }) { return true }
+    if clauseMarks.contains(s[b]) || gs.contains(where: { $0.hi == b + 1 && !$0.path }) { return true }
+    // 바로 앞 낱말이 경로·파일 꼴 조각의 일부면(빈칸 든 경로 "~/Desktop/새 카드" 의 뒷조각) 바꾸지 않는다(2차 최종 검토)
+    if gs.contains(where: { $0.path && $0.lo <= b && b < $0.hi }) { return false }
     guard b < i - 1 else { return false }   // 빈칸 없이 붙은 앞 글자(영문·숫자)
     var a = b
     while a > 0, wordChar(s[a - 1]) { a -= 1 }
     let left = String(s[a...b])
     return leftWords.contains(left) || countWord(left)
+}
+
+// 엔진·규칙 글이 ": " 뒤에 끼운 바깥 글(모델·사람이 쓴 까닭, 지시 줄 인용, 명령 출력 끝 줄 등)의 조각 — 쓰는 곳이 keep 으로 넘긴다(2차 최종 검토 G5).
+// 첫 ": " 뒤 전부(앞뒤 빈칸 뺌), 없거나 비면 nil. 앞쪽 엔진 글은 그대로 화면 낱말로 바뀐다
+public func apScreenTail(_ text: String) -> String? {
+    guard let r = text.range(of: ": ") else { return nil }
+    let t = text[r.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+    return t.isEmpty ? nil : t
 }
 
 // 화면 낱말로 — keep 은 쓰는 곳이 끼운 사람·모델의 글(할 일 제목·까닭·인용 등). 빈 글·앞뒤 빈칸만 다른 값은 같은 것으로 본다

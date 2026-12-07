@@ -60,11 +60,13 @@ private let screenRows: [ScreenWordsRow] = [
     .init(note: "G3 보기: src/카드/… 경로는 그대로", text: "읽지 않은 파일 · src/카드/목록.tsx", want: "읽지 않은 파일 · src/카드/목록.tsx"),
     .init(note: "G3 보기: 경로 앞뒤의 꼬리표 글만", text: "판정 파일 src/카드/a.ts 를 고침", want: "확인 방법 파일 src/카드/a.ts 를 고침"),
     .init(note: "G3 보기: 빈칸이 든 경로 docs/판정 기준.md", text: "판정 파일 docs/판정 기준.md 를 읽음", want: "확인 방법 파일 docs/판정 기준.md 를 읽음"),
-    .init(note: "파일:줄 번호(경로 조각 뒤는 첫머리로 봄)", text: "CLAUDE.md:12 카드", want: "CLAUDE.md:12 질문"),
-    .init(note: "한글 이름 파일", text: "카드.md 카드", want: "카드.md 질문"),
+    // 2차 최종 검토: 경로 바로 뒤(빈칸 하나)의 낱말은 빈칸 든 경로의 뒷조각일 수 있어 첫머리로 보지 않는다 — 아래 줄들은 가운뎃점으로 가른 뒤의 꼬리표 글로 본다
+    .init(note: "파일:줄 번호는 그대로, 가른 뒤는 꼬리표 글", text: "CLAUDE.md:12 · 카드", want: "CLAUDE.md:12 · 질문"),
+    .init(note: "2차 최종 검토: 파일:줄 번호 바로 뒤 낱말은 경로 뒷조각일 수 있어 그대로(전에는 첫머리로 봄)", text: "CLAUDE.md:12 카드", want: "CLAUDE.md:12 카드"),
+    .init(note: "한글 이름 파일", text: "카드.md · 카드", want: "카드.md · 질문"),
     .init(note: "점 파일", text: ".mcp.json·판정", want: ".mcp.json·확인 방법"),
-    .init(note: "주소", text: "https://x.atlassian.net/wiki/카드 카드", want: "https://x.atlassian.net/wiki/카드 질문"),
-    .init(note: "~ 로 시작하는 자리", text: "~/카드 카드", want: "~/카드 질문"),
+    .init(note: "주소", text: "https://x.atlassian.net/wiki/카드 · 카드", want: "https://x.atlassian.net/wiki/카드 · 질문"),
+    .init(note: "~ 로 시작하는 자리", text: "~/카드 · 카드", want: "~/카드 · 질문"),
     .init(note: "가운뎃점·괄호로 가른 조각마다 본다", text: "판정(src/판정/a.py)·판정", want: "확인 방법(src/판정/a.py)·확인 방법"),
     .init(note: "문장 끝 마침표가 붙은 경로", text: "카드: docs/카드.md.", want: "질문: docs/카드.md."),
     .init(note: "판 번호는 파일이 아님", text: "판정 3.4.0", want: "확인 방법 3.4.0"),
@@ -89,6 +91,27 @@ private let screenRows: [ScreenWordsRow] = [
     .init(note: "경로 카드(보드 화면의 카드)는 바꾸지 않음", text: "경로 카드에서 열었습니다", want: "경로 카드에서 열었습니다"),
     .init(note: "디버거 9: 세트 이어 쓰기", text: "다음 출발의 세트 이어 쓰기에 넘깁니다", want: "다음 출발의 자율주행 지시 다시 쓰기에 넘깁니다"),
     .init(note: "미리 돌리기 카드", text: "(판정 미리 돌리기 카드로)", want: "(확인 방법 미리 돌려 보기 질문으로)"),
+
+    // 2차 최종 검토: keep 빈틈(G5·G6·사소함) — 쓰는 곳이 ": " 뒤 끼운 글(apScreenTail)·키·가지 이름을 keep 으로 넘긴다
+    .init(note: "G5 재현: 직접 하는 동안 사람이 친 요청 «…»(묶음 표의 « »)", text: "사람이 터미널로 이어받아 요청 1개·커밋 0개·바뀐 파일 0개를 남겼습니다: «카드 목록 화면에서 단위 이름도 보여 줘»",
+          want: "사람이 터미널로 이어받아 요청 1개·커밋 0개·바뀐 파일 0개를 남겼습니다: «카드 목록 화면에서 단위 이름도 보여 줘»"),
+    .init(note: "G5 재현: 확인 놓침 자세한 줄 — 모델이 쓴 미룬 일(why 의 ': ' 뒤)은 그대로, 엔진 앞 글만", text: "[다음 출발] 주문 화면 · 판정이 통과했는데 미룬 몫이 남았습니다(판정이 보지 않은 일): 미통과 케이스 재실행: 주문 단위 상한 검사",
+          keep: ["주문 화면", "미통과 케이스 재실행: 주문 단위 상한 검사"],
+          want: "[다음 출발] 주문 화면 · 확인 방법이 통과했는데 남겨 둔 일이 남았습니다(확인 방법이 보지 않은 일): 미통과 케이스 재실행: 주문 단위 상한 검사"),
+    .init(note: "G6 재현: 가져오기 세션이 건너뛴 항목의 키·까닭(모델 글)", text: "건너뜀 · SHOP-12: 카드 목록 화면은 이미 있어 건너뜁니다",
+          keep: ["SHOP-12", "카드 목록 화면은 이미 있어 건너뜁니다"], want: "건너뜀 · SHOP-12: 카드 목록 화면은 이미 있어 건너뜁니다"),
+    .init(note: "G6 재현: 판정하는(모델 글)", text: "건너뜀 · SHOP-13: 사기 거래를 판정하는 규칙은 사람이 정합니다",
+          keep: ["SHOP-13", "사기 거래를 판정하는 규칙은 사람이 정합니다"], want: "건너뜀 · SHOP-13: 사기 거래를 판정하는 규칙은 사람이 정합니다"),
+    .init(note: "사소함 재현: 시험 환경 확인 대기 까닭의 명령 출력 끝 줄", text: "단위 1/2 의 시험 환경 확인이 실패해(종료 코드 1) 시작하지 않고 10:05 에 다시 확인합니다: ✕ 카드 3장 표시",
+          keep: ["✕ 카드 3장 표시"], want: "할 일 1/2 의 시험 환경 확인이 실패해(종료 코드 1) 시작하지 않고 10:05 에 다시 확인합니다: ✕ 카드 3장 표시"),
+    .init(note: "사소함 재현: 돌려주지 못한 까닭의 사람이 만든 가지 이름", text: "zz-toy: 이어받은 동안 가지가 autopilot/x 에서 카드-수정 로 바뀌었습니다. 자율주행은 작업 가지 밖을 움직이지 않습니다. autopilot/x 로 돌아온 뒤 돌려주세요",
+          keep: ["zz-toy", "autopilot/x", "카드-수정"],
+          want: "zz-toy: 직접 하는 동안 가지가 autopilot/x 에서 카드-수정 로 바뀌었습니다. 자율주행은 작업 가지 밖을 움직이지 않습니다. autopilot/x 로 돌아온 뒤 돌려주세요"),
+    .init(note: "사소함 재현: 초안 기계 검사의 지시 줄 인용", text: "자율주행 지시에 바깥 쓰기·하네스 고치기·push 를 시키는 줄이 있습니다: 카드 단위마다 push 합니다",
+          keep: ["카드 단위마다 push 합니다"], want: "자율주행 지시에 바깥 쓰기·프로젝트 규칙 고치기·push 를 시키는 줄이 있습니다: 카드 단위마다 push 합니다"),
+    .init(note: "사소함 재현: 겹친 「」 는 바깥 닫는 글자까지 막음(keep 없이)", text: "「카드 「목록」 단위 3개 보기」 를 고칩니다", want: "「카드 「목록」 단위 3개 보기」 를 고칩니다"),
+    .init(note: "겹친 「」 뒤의 꼬리표 글은 바꿈", text: "「카드 「목록」 보기」 단위를 시작합니다", want: "「카드 「목록」 보기」 할 일을 시작합니다"),
+    .init(note: "사소함 재현: 빈칸 든 경로의 뒷조각(keep 없이)", text: "자리: ~/Desktop/새 카드", want: "자리: ~/Desktop/새 카드"),
 ]
 
 @Suite("자율주행 화면 낱말 바꿈") struct ScreenWordsTests {
@@ -101,6 +124,18 @@ private let screenRows: [ScreenWordsRow] = [
     func 두번(_ r: ScreenWordsRow) {
         let once = apScreenWords(r.text, keep: r.keep)
         #expect(apScreenWords(once, keep: r.keep) == once)
+    }
+
+    @Test("엔진 글이 ': ' 뒤에 끼운 조각과 돌려주지 못한 까닭의 가지 이름(keep 으로 넘길 값)")
+    func 끼운조각() {
+        #expect(apScreenTail("판정이 통과했는데 미룬 몫이 남았습니다(판정이 보지 않은 일): 미통과 케이스 재실행: 주문 단위 상한 검사") == "미통과 케이스 재실행: 주문 단위 상한 검사")
+        #expect(apScreenTail("판정을 통과한 단위를 합치기·승격 화면에서 버렸습니다(까닭은 묻지 않음)") == nil)
+        #expect(apScreenTail("보류:   ") == nil)
+        #expect(apGivebackBlockKeep("zz-toy: 이어받은 동안 가지가 autopilot/x 에서 카드-수정 로 바뀌었습니다. 자율주행은 작업 가지 밖을 움직이지 않습니다. autopilot/x 로 돌아온 뒤 돌려주세요")
+                == ["autopilot/x", "카드-수정"])
+        #expect(apGivebackBlockKeep("zz-toy: 가지가 아닌 커밋에 걸려 있습니다. 자율주행 가지(autopilot/x)로 돌아온 뒤 돌려주세요") == ["autopilot/x"])
+        #expect(apGivebackBlockKeep("zz-toy: 이어받기 전 커밋(aaa)이 카드/작업 에서 빠졌습니다(되감기·고쳐 쓰기). 그 커밋으로 돌아온 뒤 돌려주세요") == ["카드/작업"])
+        #expect(apGivebackBlockKeep("이어받은 세션의 claude 가 아직 돕니다(pid 1). 그 터미널에서 /exit 로 먼저 끝내 주세요") == [])
     }
 
     @Test("표의 새 낱말에는 옛 낱말이 들어 있지 않다")

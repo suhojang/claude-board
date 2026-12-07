@@ -2107,7 +2107,8 @@ struct APRunningScreen: View {
             if t.refusedAt != nil, !t.blocks.isEmpty || !t.cards.isEmpty {
                 Text("돌려주지 못했습니다\(t.refusedAt.map { " · " + apClock($0) } ?? "")").boardFont(APType.note, weight: .semibold).foregroundStyle(APColor.fail)
                 ForEach(Array(t.blocks.enumerated()), id: \.offset) { i, b in
-                    apNote(apRunWords(run, apPlain(b)), APColor.fail).accessibilityIdentifier("ap-giveback-why-\(i)")
+                    // 사람이 만든 가지 이름은 끼운 값(2차 최종 검토 — "카드-수정" 이 바뀌지 않게, 규칙 apGivebackBlockKeep)
+                    apNote(apScreenWords(apPlain(b), keep: run.screenKeep + apGivebackBlockKeep(b)), APColor.fail).accessibilityIdentifier("ap-giveback-why-\(i)")
                 }
                 ForEach(t.cards, id: \.id) { c in giveCard(run, c, can: can) }
             }
@@ -2154,11 +2155,11 @@ struct APRunningScreen: View {
             if let rest = apRestText(run) {
                 Label { Text("쉬는 중 · " + rest) } icon: { Image(systemName: "moon.zzz.fill") }
                     .boardFont(APType.note, weight: .semibold).foregroundStyle(apStateChip(run).1).fixedSize(horizontal: false, vertical: true)
-                    .hint((run.reason.isEmpty ? "" : apRunWords(run, run.reason) + " ") + "기다리면 저절로 이어 갑니다.")
+                    .hint((run.reason.isEmpty ? "" : apRestReasonWords(run) + " ") + "기다리면 저절로 이어 갑니다.")
                     .accessibilityIdentifier("ap-rest")
                 // 시험 환경 확인 대기는 사람이 환경을 고쳐야 풀릴 수 있어 엔진이 적은 까닭(실패한 확인의 끝 줄)을 늘 보인다(옛 화면처럼, 2차 검토 S8)
                 if run.state == "waiting_precheck", !run.reason.isEmpty {
-                    apNote(apRunWords(run, apPlain(run.reason))).lineLimit(compact ? 2 : 4).accessibilityIdentifier("ap-rest-why")
+                    apNote(apRestReasonWords(run)).lineLimit(compact ? 2 : 4).accessibilityIdentifier("ap-rest-why")
                 }
             } else if run.state == "starting" {
                 apNote("출발하는 중")
@@ -3368,6 +3369,11 @@ extension APRun {
     var screenKeep: [String] { units.map(\.title) + repos.map { ($0 as NSString).lastPathComponent } }
 }
 func apRunWords(_ r: APRun, _ text: String) -> String { apScreenWords(text, keep: r.screenKeep) }
+// 쉬는 까닭 — 시험 환경 확인 대기는 엔진이 ": " 뒤에 사용자 명령 출력의 끝 줄을 끼운다(2차 최종 검토: "✕ 카드 3장 표시" 가 바뀌지 않게)
+func apRestReasonWords(_ r: APRun) -> String {
+    let t = apPlain(r.reason)
+    return apScreenWords(t, keep: r.screenKeep + (r.state == "waiting_precheck" ? [apScreenTail(t)].compactMap { $0 } : []))
+}
 
 // 카드 하나를 화면 낱말로 — 이름·제목·까닭·답 글·답 설명. id·kind·답 키·추천 키는 그대로(답 저장은 원래 카드로).
 // 끼운 값은 카드가 쥔 keep 과 화면이 아는 값(extra: 할 일 제목 등)
@@ -5106,14 +5112,15 @@ extension APRecords {
                     if sessionFailed { self.setLine("draftcheck", "skip", note: "초안 세션이 결과를 쓰지 못했습니다"); self.topicStop("초안 세션이 끝나지 않아 여기서 멈춥니다"); return }
                     let probs = apStrings(o["problems"]), warns = apStrings(o["warnings"])
                     guard o["ok"] as? Bool == true else {
-                        self.setLine("draftcheck", "fail", note: "고칠 것 \(probs.count)개: \(probs.first ?? "")", detail: probs + warns)
+                        self.setLine("draftcheck", "fail", note: "고칠 것 \(probs.count)개: \(probs.first ?? "")", detail: probs + warns,
+                                     keep: (probs + warns).compactMap(apScreenTail))   // 지시 줄 인용 등 ": " 뒤 끼운 글(2차 최종 검토)
                         self.topicStop("초안 결과가 기계 검사를 지나지 않아 여기서 멈춥니다(1단계에서 주제를 고쳐 다시 준비합니다)")
                         return
                     }
                     let missing = o["harness_missing"] as? [[String: Any]] ?? []
                     self.setLine("draftcheck", warns.isEmpty ? "done" : "warn",
                                  note: "칸·한도·HTML 없음·비밀 꼴 없음·수용 기준마다 시나리오나 질문" + ((o["harness_points"] as? NSNumber)?.intValue ?? 0 > 0 ? " · 프로젝트 규칙의 확인 지점 \(missing.isEmpty ? "모두 다룸" : "\(missing.count)곳 빠짐(출발 전 질문으로)")" : ""),
-                                 detail: warns)
+                                 detail: warns, keep: warns.compactMap(apScreenTail))
                     self.draftCards = cards.filter { $0["criterion"] == nil }.compactMap(APStart.draftCard)
                     self.harnessCards = missing.compactMap(APStart.harnessCard)
                     // 지시 글은 기계 검사가 돌려준 글(금지 꼴이 섞인 확인 지점 줄을 뺀 것)을 쓴다. 세션이 쓰는 결과 폴더의 파일은 다시 읽지 않는다(⑫-7b 보안 검토)
@@ -5572,7 +5579,8 @@ extension APStart {
                                      note: open > 0 ? "열린 확인 놓침 \(open)건(확인 방법 쪽 \(oj) · 지시 쪽 \(open - oj)) · 다음 세션에 근거로 넘깁니다"
                                                     : (o["project"] is String ? "열린 확인 놓침이 없습니다" : "이 프로젝트의 기록이 아직 없습니다"),
                                      detail: rows.map { "[\($0["label"] as? String ?? "")] \($0["title"] as? String ?? "") · \($0["why"] as? String ?? "")" },
-                                     keep: rows.compactMap { $0["title"] as? String })   // 지난 실행의 할 일 제목
+                                     // 지난 실행의 할 일 제목과 까닭의 ": " 뒤 끼운 글(모델이 쓴 미룬 일·결정 근거·점검 지적, 사람이 친 요청 «…», 2차 최종 검토 G5)
+                                     keep: rows.compactMap { $0["title"] as? String } + rows.compactMap { ($0["why"] as? String).flatMap(apScreenTail) })
                         self.missesUsed = open > 0 ? rows.compactMap { $0["id"] as? String } : []
                     }
                     then()
@@ -5973,11 +5981,13 @@ extension APStart {
                                     + ((o["instruction_chars"] as? NSNumber).map { $0.intValue > 0 ? " · 지시 초안 \($0)자" : "" } ?? "")
                                     + ((o["scenarios"] as? NSNumber).map { $0.intValue > 0 ? " · 확인 시나리오 \($0)개를 출발 전 자율주행 가지 autopilot/\(self.id) 에 커밋" : "" } ?? ""),
                                  detail: [String(format: "%.0f초", sec) + (usd.map { String(format: " · %.3f USD", $0) } ?? "") + " · 모델 \(o["model"] as? String ?? "?")"]
-                                    + skipped.map { "건너뜀 · \($0["key"] as? String ?? ""): \($0["why"] as? String ?? "")" })
+                                    + skipped.map { "건너뜀 · \($0["key"] as? String ?? ""): \($0["why"] as? String ?? "")" },
+                                 keep: skipped.flatMap { [$0["key"] as? String, $0["why"] as? String].compactMap { $0 } })   // 가져오기 세션(모델)이 쓴 키·까닭(2차 최종 검토 G6)
                     if sessionFailed { self.setLine("importcheck", "skip", note: "가져오기 세션이 결과를 쓰지 못했습니다"); self.importStop("가져오기 세션이 끝나지 않아 여기서 멈춥니다"); return }
                     let probs = apStrings(o["problems"]), warns = apStrings(o["warnings"])
                     guard o["ok"] as? Bool == true else {
-                        self.setLine("importcheck", "fail", note: "고칠 것 \(probs.count)개: \(probs.first ?? "")", detail: probs + warns)
+                        self.setLine("importcheck", "fail", note: "고칠 것 \(probs.count)개: \(probs.first ?? "")", detail: probs + warns,
+                                     keep: (probs + warns).compactMap(apScreenTail))   // 지시 줄 인용 등 ": " 뒤 끼운 글(2차 최종 검토)
                         self.importStop("가져오기 결과가 기계 검사를 지나지 않아 여기서 멈춥니다(1단계에서 덧붙일 말을 고쳐 다시 준비합니다)")
                         return
                     }
@@ -5985,7 +5995,7 @@ extension APStart {
                     self.setLine("importcheck", warns.isEmpty ? "done" : "warn",
                                  note: "칸·한도·HTML 없음·비밀 꼴 없음·확인 방법 있음·항목마다 할 일·질문·건너뜀 · 시작점 항목 키 겹침 없음"
                                     + ((o["harness_points"] as? NSNumber)?.intValue ?? 0 > 0 ? " · 프로젝트 규칙의 확인 지점 \(missing.isEmpty ? "모두 다룸" : "\(missing.count)곳 빠짐(출발 전 질문으로)")" : ""),
-                                 detail: warns)
+                                 detail: warns, keep: warns.compactMap(apScreenTail))
                     self.importUnits()
                 }
             }
