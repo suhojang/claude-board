@@ -216,7 +216,7 @@ public func apMergeOpen(_ br: [String: Any], steps: [APStep], stories withAutopi
     return false
 }
 
-// 끝났고 합칠 것은 없지만 아직 버리지 않은 가지가 남았는가(2026-12-07 2차 최종 검토 G3) — 보드 본체·미니의 끝난 실행 줄 "정리 기다림"과
+// 끝났고 합칠 것은 없지만 아직 버리지 않은 가지가 남았는가(2026-12-07 2차 최종 검토 G3) — 보드 본체·미니의 끝난 실행 줄(글은 다시 재현 N2 부터 "끝날 때 커밋 없음")과
 // 원문 지우기 막기. 커밋 0개로 끝난 실행(가장 흔한 오류: 첫 할 일에서 claude 가 뜨지 못함)은 apMergeOpen 이 거짓이라 끝난 실행 줄에서 사라졌는데,
 // 가지(따로 작업 트리면 작업 폴더도)는 남는다. 합칠 것이 남지 않았고(apMergeOpen 거짓) 합칠 쪽 가운데 버리지도 합치지도 않았고 이 실행의 커밋이 없는
 // (apSourceEmpty) 것이 있으면 참. 엔진의 3시간 요약(apRunMergeOpen)은 합치기를 기다리는 실행만 알리고 이것은 세지 않는다(바깥 알림에 정리 일은 싣지 않음)
@@ -232,14 +232,16 @@ public enum APMergeMark: Equatable, Sendable {
     case promoted(String)   // 마지막으로 받은 가지
     case waiting            // 합치기 기다림
     case mixed(promoted: Int, discarded: Int, waiting: Int)   // 합칠 쪽(Jira 면 스토리)마다 결과가 다름 — 그 수
-    case nothing            // 합칠 것 없음 — 합칠 쪽 모두 이 실행의 커밋이 없고 아직 버리지 않음(apSourceEmpty, 2026-12-07 디버거 5 고침)
+    case nothing            // 끝날 때 커밋 없음 — 합칠 쪽 모두 실행 끝 기록에 이 실행의 커밋이 없고 아직 버리지 않음(apSourceEmpty, 2026-12-07 디버거 5 고침).
+                            // 글은 2차 디버거 다시 재현 N2 에서 "합칠 것 없음" → "끝날 때 커밋 없음": 끝 기록만 보므로 그 뒤의 커밋·작업 폴더 변경을 모른다
+                            // (지난 실행 목록은 1초 갱신이라 git 을 돌리지 않는다). "합칠 것 없음"은 결과 리뷰가 지금 git 으로 확인한 뒤에만(apSourceEmptyNow)
 
     public var label: String {
         switch self {
         case .discarded: "버림"
         case .promoted(let last): ["master", "main"].contains(last) ? "\(last) 까지 올림" : "\(last) 에 합침"
         case .waiting: "합치기 기다림"
-        case .nothing: "합칠 것 없음"
+        case .nothing: "끝날 때 커밋 없음"
         case .mixed(let p, let d, let w):
             [(p, "합침"), (d, "버림"), (w, "기다림")].filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }.joined(separator: " · ")
         }
