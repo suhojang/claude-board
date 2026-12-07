@@ -58,6 +58,8 @@ public protocol APReviveWorld {
     func engineHolds(_ dir: String) -> Bool                  // 실행 폴더 .engine.lock 을 다른 프로세스가 쥐었는가(그 실행의 엔진이 돈다)
     func bootstrap(_ plist: String) -> (code: Int32, out: String)   // launchctl bootstrap gui/<uid> <plist>
     func waitEngine(_ dir: String) -> Bool                   // 올린 뒤 엔진이 잠금을 쥘 때까지 잠깐 기다린다(떴으면 true)
+    // 이 실행의 같은 경로 자리를 읽기만 하는 자리 표로 본다(규칙 apClaimPaths, 2차 최종 검토 G1) — 다른 살아 있는 실행이 쥐었으면 busy
+    func claimCheck(_ dir: String) -> APClaimResult
 }
 
 // MARK: - 다시 띄우기
@@ -119,6 +121,13 @@ public func apRevive(dir: String, flagDev: Bool, roots: (installed: String, dev:
         if let k = apLaunchJobDiff(job, want) {
             return APRevive(.refused, "LaunchAgent 파일이 이 실행이 출발 때 쓴 것과 다릅니다(\(apLaunchDiffText(k, found: job, expected: want))). 그대로 올리지 않습니다.", fix: apReviveManual)
         }
+    }
+    // 같은 경로를 다른 살아 있는 실행이 쥐었으면 올리지 않는다(2차 최종 검토 G1) — 엔진이 꺼진 동안 다른 출발이 이 실행의 자리를 치우고 같은 경로에서 돌 수 있다.
+    // 올리면 두 엔진이 같은 작업 트리에서 돈다(다시 뜬 엔진도 apReclaimPaths 로 물러나지만, 보드에서는 올리기 전에 까닭을 보인다)
+    if case .busy(let other, let path, _) = world.claimCheck(dir) {
+        let shown = path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path)
+        return APRevive(.refused, "같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown)) 다시 띄우지 않았습니다. 같은 작업 트리에서 엔진 둘이 돌지 않게 합니다.",
+                        fix: "그 실행이 끝난 뒤 다시 누릅니다.")
     }
     let b = world.bootstrap(plist)
     guard b.code == 0 else {

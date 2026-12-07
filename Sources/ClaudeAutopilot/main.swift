@@ -2573,6 +2573,12 @@ final class Engine {
             }.count
             let n = num(run["unit"]).map(Int.init)
             if let n, n >= 1, n <= total { killLeftovers(n) }
+            // 같은 경로 자리를 다시 잡는다(2026-12-07 2차 최종 검토 G1, 규칙 apReclaimPaths): 엔진이 꺼진 동안 다른 출발이 이 실행의 자리를 치우고 같은 경로에서
+            // 돌고 있으면, claude·판정·끝 정리(가지 되돌리기 — 아래 세 번 오류 끝도)를 하기 전에 일시정지로 두고 자기 LaunchAgent 를 내리고 끝난다
+            if case .standDown(let why) = apReclaimPaths(run: id, runDir: dir, label: run["launchd_label"] as? String ?? "", paths: claimPathsOf(cfg), home: home,
+                                                         book: EngineClaimBook(path: recordsPath(dev: isDev)), probe: EngineClaimProbe(), clock: EngineClock()) {
+                standDown(why)
+            }
             if recent >= 3 {
                 event("engine", "엔진 오류로 멈춥니다: 10분 안에 세 번 비정상으로 다시 떴습니다.")
                 if let n, n >= 1, n <= total, queue[n - 1]["status"] as? String == "running" {
@@ -2839,6 +2845,29 @@ final class Engine {
     func cleanupAndExit() -> Never {
         guard let label = run["launchd_label"] as? String ?? launchdLabelFromEnv() else { exit(0) }
         try? fm.removeItem(atPath: plistPath(label))
+        finishing = 1
+        if let c = Child("/bin/launchctl", ["bootout", "gui/\(uid())/\(label)"], env: ["PATH": "/usr/bin:/bin"], cwd: "/", newGroup: true) {
+            _ = c.wait(30)
+        }
+        exit(0)   // launchd 에서 돌지 않았거나(손으로 run) 이미 내려간 경우
+    }
+
+    // 같은 경로를 다른 살아 있는 실행이 쥐어 물러난다(G1) — 하던 단위는 다시 떠서 잇는 글로 두고(재개 때), 일시정지(직접 하는 중이면 그대로)와 까닭을 남긴 뒤
+    // 자기 LaunchAgent 를 내린다(plist 는 남김 — 그 실행이 끝난 뒤 보드의 엔진 다시 띄우기가 같은 plist 를 올린다). 내리지 않으면 실린 채 엔진이 없어
+    // 다시 띄우기도 거절되고, 살아 있는 채 기다리면 꺼진 동안 남은 중단이 다른 실행의 작업 트리에서 끝 정리를 한다
+    func standDown(_ why: String) -> Never {
+        event("engine", why)
+        if state == apTakenOverState {
+            saveRun()
+        } else {
+            if let n = runningUnit {
+                var u = loadUnit(n)
+                if u["phase"] as? String == "model" { u["next_message"] = msgRestart; saveUnit(n, u) }
+            }
+            setState("paused", why)
+        }
+        releaseSlot()
+        guard let label = run["launchd_label"] as? String ?? launchdLabelFromEnv() else { exit(0) }
         finishing = 1
         if let c = Child("/bin/launchctl", ["bootout", "gui/\(uid())/\(label)"], env: ["PATH": "/usr/bin:/bin"], cwd: "/", newGroup: true) {
             _ = c.wait(30)
@@ -5303,13 +5332,14 @@ func cmdTakeoverCheck(_ args: [String]) -> Never {
 func cmdRevive(_ args: [String]) -> Never {
     let dir = runDir(args.first { !$0.hasPrefix("--") })
     let x = apRevive(dir: dir, flagDev: args.contains("--dev"), roots: (canonical(autopilotRoot(dev: false)), canonical(autopilotRoot(dev: true))),
-                     home: home, world: EngineReviveWorld())
+                     home: home, world: EngineReviveWorld(dev: args.contains("--dev")))
     print(jsonText(["ok": x.ok, "outcome": x.outcome.rawValue, "why": x.why, "fix": x.fix.map { $0 as Any } ?? NSNull()]))
     exit(x.ok ? 0 : 1)
 }
 
 // 엔진 다시 띄우기의 진짜 어댑터(규칙 포트 APReviveWorld) — 파일은 바로 가기를 따라가지 않고, plist 는 이 사용자의 보통 파일만 읽는다
 struct EngineReviveWorld: APReviveWorld {
+    let dev: Bool
     func runFile(_ dir: String) -> [String: Any]? {
         (plainFile(dir + "/run.json", max: 8 << 20).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
     }
@@ -5339,6 +5369,12 @@ struct EngineReviveWorld: APReviveWorld {
     }
     func bootstrap(_ plist: String) -> (code: Int32, out: String) {
         runTool("/bin/launchctl", ["bootstrap", "gui/\(uid())", plist], withErr: true, environment: ["PATH": "/usr/bin:/bin"])
+    }
+    // 같은 경로 자리(2차 최종 검토 G1): 고정 설정의 저장소 경로로 읽기만 하는 자리 표를 본다(출발 전 status 와 같은 길). 고정 설정을 못 읽으면 위 해시 확인이 먼저 거절한다
+    func claimCheck(_ dir: String) -> APClaimResult {
+        guard let f = (plainFile(dir + "/pinned/frozen.json", max: 8 << 20).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return .ok(cleared: []) }
+        return apClaimPaths(run: (dir as NSString).lastPathComponent, runDir: dir, label: "", pid: nil, paths: claimPathsOf(f), home: home,
+                            book: ReadOnlyClaimBook(path: recordsPath(dev: dev)), probe: EngineClaimProbe(), clock: EngineClock())
     }
     func waitEngine(_ dir: String) -> Bool {
         for _ in 0..<40 {   // 10초까지(launchd 가 띄우고 엔진이 잠금을 쥐기까지 보통 1초 안)

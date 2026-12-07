@@ -281,6 +281,39 @@ private let aliveRows: [AliveRow] = [
         #expect(r6 == .ok(cleared: []))
     }
 
+    // 2차 최종 검토 G1: 엔진이 꺼진 동안 다른 출발(명령줄 start)이 이 실행의 남은 자리를 치우고 같은 경로를 잡았으면, 다시 뜬 엔진은 물러난다
+    @Test("다시 뜬 엔진은 같은 경로 자리를 다시 잡고, 다른 살아 있는 실행이 쥐었거나 표를 못 쓰면 물러난다")
+    func 다시뜸() {
+        let home = "/Users/zz", c = MRClock(t: T)
+        let taken = FakeClaimBook([claim("b", "/w/zz-toy-a")])
+        let r1 = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: taken,
+                                probe: FakeProbe(views: ["b": v("running", engine: true)]), clock: c)
+        guard case .standDown(let why) = r1 else { Issue.record("물러나지 않았다: \(r1)"); return }
+        #expect(why.contains("다른 자율주행이 돌고 있어(b, /w/zz-toy-a)") && why.contains("일시정지") && why.contains("엔진 다시 띄우기"))
+        #expect(taken.rows.map(\.run) == ["b"], "물러나면 표를 바꾸지 않는다")
+        // 홈 아래 경로는 ~ 로 줄여 보인다
+        let homeBook = FakeClaimBook([claim("b", home + "/w/x")])
+        if case .standDown(let w) = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: [home + "/w/x"], home: home, book: homeBook,
+                                                   probe: FakeProbe(views: ["b": v("waiting_limit", job: true)]), clock: c) {
+            #expect(w.contains("(b, ~/w/x)"))
+        } else { Issue.record("LaunchAgent 가 실린 실행의 자리를 치웠다") }
+        // 자기 자리를 쥔 채 다시 뜬 보통의 경우: 자기 줄을 지우고 다시 넣어 그대로 지나간다
+        let own = FakeClaimBook([claim("a", "/w/zz-toy-a")])
+        #expect(apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: own, probe: FakeProbe(views: [:]), clock: c) == .held(cleared: []))
+        #expect(own.rows.map(\.run) == ["a"] && own.rows.first?.pid == nil)
+        // 다른 실행이 끝나 정리까지 마쳤으면 그 자리를 치우고 다시 잡는다
+        #expect(apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: taken,
+                               probe: FakeProbe(views: ["b": v("done", wrapped: true)]), clock: c) == .held(cleared: ["b"]))
+        #expect(taken.rows.map(\.run) == ["a"])
+        // 표를 쓰지 못하면 겹치는지 볼 수 없어 물러난다(닫힌 쪽, 출발과 같은 규칙)
+        struct Broken: APClaimBook {
+            func update(_ body: ([APClaim]) -> (put: [APClaim], drop: [String])) throws { throw NSError(domain: "zz", code: 5, userInfo: [NSLocalizedDescriptionKey: "database is locked"]) }
+        }
+        if case .standDown(let w) = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: Broken(), probe: FakeProbe(views: [:]), clock: c) {
+            #expect(w.contains("다시 잡지 못해") && w.contains("database is locked"))
+        } else { Issue.record("표를 못 쓰는데 지나갔다") }
+    }
+
     @Test("거의 같은 때 두 출발이 같은 경로를 잡으면 하나만 지나간다(앞 출발 명령이 도는 중)")
     func 같은때출발() async {
         for _ in 0..<20 {

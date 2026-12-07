@@ -264,6 +264,32 @@ public func apClaimPaths(run: String, runDir: String, label: String, pid: Int32?
     return result
 }
 
+// 다시 뜬 엔진의 같은 경로 자리(2026-12-07 화면 다시 짜기 2차 최종 검토 G1). 자리는 출발(start)에서만 잡았는데, 엔진이 꺼지고 LaunchAgent 도
+// 내려간 동안에는 다른 출발이 이 실행의 자리를 남은 자리로 치우고 같은 경로에 잡을 수 있다(apClaimAlive). 그 뒤 이 실행의 엔진이 다시 뜨면(엔진 다시
+// 띄우기·로그인 때 RunAtLoad·손으로 올림) 두 엔진이 같은 작업 트리에서 돈다. 그래서 처음이 아닌 시작에서 claude·판정·끝 정리(가지 되돌리기)를 하기
+// 전에 자기 id 로 다시 잡는다(자기 줄은 지우고 다시 넣음 — 자리를 쥔 채 다시 뜬 보통의 경우도 그대로 지나감).
+// 겹치는 자리를 다른 살아 있는 실행이 쥐었거나 표를 쓰지 못하면(닫힌 쪽, 출발과 같은 규칙) 물러난다: 엔진은 일을 잇지 않고 일시정지로 둔 뒤
+// 자기 LaunchAgent 를 내리고 끝난다(살아 있는 채 기다리면 꺼진 동안 남은 중단·직접 하기가 다른 실행의 작업 트리에서 가지를 되돌린다).
+// 그 실행이 끝나 자리가 비면 사람이 엔진 다시 띄우기(revive 도 읽기만 하는 자리 표로 먼저 거절)로 다시 올린다
+public enum APReclaim: Equatable, Sendable {
+    case held(cleared: [String])   // 다시 잡았다(치운 남은 자리의 실행 id)
+    case standDown(String)         // 물러난다 — 까닭(진행 기록·run.json reason)
+}
+public func apReclaimPaths(run: String, runDir: String, label: String, paths: [String], home: String,
+                           book: APClaimBook, probe: APClaimProbe, clock: APClock) -> APReclaim {
+    let r = apClaimPaths(run: run, runDir: runDir, label: label, pid: nil, paths: paths, home: home, book: book, probe: probe, clock: clock)
+    switch r {
+    case .ok(let cleared): return .held(cleared: cleared)
+    case .busy(let other, let path, _):
+        let shown = path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path)
+        return .standDown("같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown)) 이 실행은 잇지 않고 일시정지로 두고 엔진을 내렸습니다. "
+                          + "같은 작업 트리에서 엔진 둘이 돌지 않게 합니다. 그 실행이 끝난 뒤 엔진 다시 띄우기를 누르고 재개합니다")
+    case .failed(let e):
+        return .standDown("같은 경로 자리를 다시 잡지 못해(\(e)) 같은 경로의 실행과 겹치는지 볼 수 없어, 잇지 않고 일시정지로 두고 엔진을 내렸습니다. "
+                          + "잠시 뒤 엔진 다시 띄우기를 누릅니다")
+    }
+}
+
 // 유스케이스: 경로 자리를 푼다(끝 정리를 마친 뒤, 출발하지 못했을 때)
 public func apReleaseClaims(run: String, book: APClaimBook) throws {
     try book.update { claims in claims.contains { $0.run == run } ? ([], [run]) : ([], []) }

@@ -21,6 +21,7 @@ private final class FakeRevive: APReviveWorld, @unchecked Sendable {
     var holds = false
     var boot: (code: Int32, out: String) = (0, "")
     var up = true
+    var claim: APClaimResult = .ok(cleared: [])
     var booted: [String] = []
     init(run: [String: Any]?) { self.run = run }
     func runFile(_ dir: String) -> [String: Any]? { run }
@@ -31,6 +32,7 @@ private final class FakeRevive: APReviveWorld, @unchecked Sendable {
     func engineHolds(_ dir: String) -> Bool { holds }
     func bootstrap(_ plist: String) -> (code: Int32, out: String) { booted.append(plist); return boot }
     func waitEngine(_ dir: String) -> Bool { up }
+    func claimCheck(_ dir: String) -> APClaimResult { claim }
 }
 
 private func runJSON(_ dir: String, state: String = "running", dev: Bool = true, label: String? = nil) -> [String: Any] {
@@ -108,6 +110,12 @@ private let reviveRows: [ReviveRow] = [
           setup: { var j = goodJob(devDir); j["EnvironmentVariables"] = ["DYLD_INSERT_LIBRARIES": "/tmp/x.dylib"]; $0.f.plist = .found(j) }, outcome: .refused, has: "EnvironmentVariables", booted: false),
     .init(note: "다시 띄우기 꼴을 바꾼 plist(KeepAlive)", dir: devDir, flagDev: true,
           setup: { var j = goodJob(devDir); j["KeepAlive"] = true; $0.f.plist = .found(j) }, outcome: .refused, has: "KeepAlive", booted: false),
+    // 2차 최종 검토 G1: 엔진이 꺼진 동안 다른 출발이 같은 경로를 잡았으면(명령줄 start) 올리지 않는다
+    .init(note: "G1: 같은 경로를 다른 살아 있는 실행이 쥐었으면 올리지 않음", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .busy(run: "zz-ap-b", path: home + "/w/toy", mine: home + "/w/toy") },
+          outcome: .refused, has: "같은 경로에서 다른 자율주행이 돌고 있어(zz-ap-b, ~/w/toy)", booted: false),
+    .init(note: "G1: 남은 자리만 있으면(치울 수 있는 자리) 그대로 올림 — 다시 뜬 엔진이 자리를 다시 잡는다", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .ok(cleared: ["zz-ap-dead"]) }, outcome: .revived, has: "다시 띄웠습니다", booted: true),
     .init(note: "bootstrap 실패는 까닭과 함께 거절", dir: devDir, flagDev: true,
           setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.boot = (5, "Bootstrap failed: 5: Input/output error\n") }, outcome: .refused, has: "코드 5: Bootstrap failed", booted: true),
 ]
