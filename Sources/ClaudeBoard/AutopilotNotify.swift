@@ -57,7 +57,8 @@ struct APNoticeItem: Equatable, Identifiable {
                 show(item(.end, r))
                 boardLog("자율주행 \(r.id): 끝 알림을 띄웠습니다")
             }
-            if apMergeReminderDue(later: later[r.id], reminded: reminded.contains(r.id), mergeWaiting: r.mergeWaiting, now: now) {
+            // 정리 기다림(커밋 없이 끝나 버리지 않은 가지, 2차 최종 검토 G3)도 끝난 실행 줄의 "나중에"가 숨기므로 하루 뒤 같은 알림
+            if apMergeReminderDue(later: later[r.id], reminded: reminded.contains(r.id), mergeWaiting: r.mergeWaiting || r.cleanupWaiting, now: now) {
                 reminded.insert(r.id); changed = true
                 show(item(.merge, r))
                 boardLog("자율주행 \(r.id): 나중에 뒤 하루가 지나 합치기 알림을 띄웠습니다")
@@ -81,15 +82,17 @@ struct APNoticeItem: Equatable, Identifiable {
         case .end:
             it.title = r.state == "done" ? "자율주행이 끝났습니다" : (r.state == "error" ? "자율주행이 멈췄습니다(엔진 오류)" : "자율주행이 멈췄습니다(중단)")
             it.line = "\(r.name) · \(result)"
-            it.detail = [w > 0 ? "검수를 기다리는 올릴 글 \(w)" : nil, r.mergeWaiting ? "합치기 기다림" : nil].compactMap { $0 }.joined(separator: " · ")
+            it.detail = [w > 0 ? "검수를 기다리는 올릴 글 \(w)" : nil, r.mergeWaiting ? "합치기 기다림" : r.cleanupWaiting ? "정리 기다림(커밋 없음, 가지 남음)" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
             switch apEndOpen(waiting: w, mergeWaiting: r.mergeWaiting) {
             case .review: it.action = "올릴 글 검수 →"
             case .merge, .history: it.action = "결과 리뷰 →"   // 2차 단계 2: 합치기와 지난 실행 상세는 결과 리뷰 한 장
             }
         case .merge:
-            it.title = "합치기를 기다리는 실행이 있습니다"
+            it.title = r.mergeWaiting ? "합치기를 기다리는 실행이 있습니다" : "정리를 기다리는 실행이 있습니다"
             it.line = "\(r.name) · \(result)"
-            it.detail = "'나중에'를 누른 지 하루가 지났습니다. 바뀐 줄을 보고 합치거나 버립니다"
+            it.detail = r.mergeWaiting ? "'나중에'를 누른 지 하루가 지났습니다. 바뀐 줄을 보고 합치거나 버립니다"
+                                       : "'나중에'를 누른 지 하루가 지났습니다. 커밋 없이 끝나 합칠 것은 없습니다. 남은 가지를 버려 정리합니다"
             it.action = "결과 리뷰 →"
         }
         return it

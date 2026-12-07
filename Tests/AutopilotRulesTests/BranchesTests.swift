@@ -127,6 +127,16 @@ private let openRows: [OpenRow] = [
     .init(note: "디버거 5: Jira 스토리 가지에 합친 작업이 있으면(head ≠ base) 그대로 남음",
           branches: #"{"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"h1"}}}}}"#,
           steps: "autopilot>dev", withAutopilot: false, open: true),
+    // 2차 최종 검토 G4: 스토리 가지에 합친 작업이 없어도(head == base) 합치지 못한 작업(unmerged)이 있으면 비지 않음 — 그 작업 가지의 커밋은 스토리 버리기가 지운다
+    .init(note: "G4: 판정을 통과했지만 스토리 가지에 합치지 못한 작업(엔진이 사람이 합칩니다로 남김)만 있음 → 남음(전에는 합칠 것 없음)",
+          branches: #"{"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0","merged":[],"unmerged":[{"task":"f/S1/T1","why":"스토리 가지 머리가 작업 가지의 조상이 아니라(그 사이 스토리 가지가 움직임) 합치지 않았습니다. 사람이 합칩니다"}]}}}}}"#,
+          steps: "autopilot>dev", withAutopilot: false, open: true),
+    .init(note: "G4: 실패한 작업(미통과)만 있어도 그 작업 가지에 커밋이 남아 남음",
+          branches: #"{"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0","unmerged":[{"task":"f/S1/T1","why":"미통과"}]}}}}}"#,
+          steps: "autopilot>dev", withAutopilot: false, open: true),
+    .init(note: "G4: 건너뛴 작업(시작하지 않아 작업 가지에 커밋 없음)만 있으면 그대로 합칠 것 없음",
+          branches: #"{"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0","unmerged":[{"task":"f/S1/T2","why":"건너뜀: 기대는 앞 단위가 통과하지 못해 시작하지 않습니다."}]}}}}}"#,
+          steps: "autopilot>dev", withAutopilot: false, open: false),
     .init(note: "장난감 20261027-1909-zz-ap52-todo(저장소 1·버린 줄 1) · 보드가 넘기는 값: 차례 3단계", branches: "toy:20261027-1909-zz-ap52-todo", steps: "autopilot>dev autopilot>live@dev live>main@live", withAutopilot: true, open: false),
     .init(note: "장난감 20261027-1918-zz-ap52-jira(저장소 1·스토리 3·버린 줄 7) · 보드가 넘기는 값: 차례 3단계 · 자율주행 가지 뺌", branches: "toy:20261027-1918-zz-ap52-jira", steps: "autopilot>dev autopilot>live@dev live>main@live", withAutopilot: false, open: false),
     .init(note: "장난감 20261028-1043-zz-ap53-jira(저장소 1·스토리 2·합친 줄 3·버린 줄 3) · 보드가 넘기는 값: 차례 3단계 · 자율주행 가지 뺌", branches: "toy:20261028-1043-zz-ap53-jira", steps: "autopilot>dev autopilot>live@dev live>master@live", withAutopilot: false, open: false),
@@ -263,6 +273,12 @@ private let markRows: [MarkRow] = [
     .init(note: "디버거 5: Jira 의 빈 스토리와 기다리는 스토리 → 합치기 기다림",
           branches: #"{"repos":{"/r/a":{}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0"}}},"S2":{"repos":{"/r/a":{"base":"c0","branch":"f/S2","head":"h2"}}}}}"#,
           mark: .waiting, label: "합치기 기다림", withAutopilot: false),
+    .init(note: "G4: 합치지 못한 작업이 있는 스토리는 합칠 것 없음이 아니라 합치기 기다림",
+          branches: #"{"repos":{"/r/a":{}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0","unmerged":[{"task":"f/S1/T1","why":"미통과"}]}}}}}"#,
+          mark: .waiting, label: "합치기 기다림", withAutopilot: false),
+    .init(note: "G4: 건너뛴 작업만 있으면 합칠 것 없음",
+          branches: #"{"repos":{"/r/a":{}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0","unmerged":[{"task":"f/S1/T2","why":"건너뜀: 시작하지 않음"}]}}}}}"#,
+          mark: .nothing, label: "합칠 것 없음", withAutopilot: false),
     .init(note: "장난감 20261027-1909-zz-ap52-todo(저장소 1·버린 줄 1)", branches: "toy:20261027-1909-zz-ap52-todo", mark: .discarded, label: "버림"),
     .init(note: "장난감 20261027-1918-zz-ap52-jira(저장소 1·스토리 3·버린 줄 7) · 스토리 셋 모두 버림", branches: "toy:20261027-1918-zz-ap52-jira", mark: .discarded, label: "버림", withAutopilot: false),
     .init(note: "장난감 20261028-1043-zz-ap53-jira(저장소 1·스토리 2·합친 줄 3·버린 줄 3) · 5-3b ②: SHOP-12 는 live·master 까지, SHOP-20 은 버림(전에는 버림)", branches: "toy:20261028-1043-zz-ap53-jira", mark: .mixed(promoted: 1, discarded: 1, waiting: 0), label: "합침 1 · 버림 1", withAutopilot: false),
@@ -490,5 +506,49 @@ private let emptyNowRows: [EmptyNowRow] = [
         case .laterCommits, .uncommitted: #expect(x.why?.contains("사라집니다") == true)
         default: #expect(x.why == nil)
         }
+    }
+}
+
+// MARK: - 정리 기다림 (apCleanupOpen — 2차 최종 검토 G3)
+
+struct CleanupRow: Row {
+    let note: String
+    let branches: String
+    let steps: String
+    let withAutopilot: Bool
+    let open: Bool
+}
+
+private let cleanupRows: [CleanupRow] = [
+    .init(note: "커밋 0개로 끝난 실행(첫 할 일에서 claude 가 뜨지 못한 오류 등): 합칠 것은 없고 가지가 남음 → 정리 기다림",
+          branches: #"{"end":{"/r/a":{"autopilot/x":"c0"}},"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}}}"#,
+          steps: "autopilot>dev autopilot>live@dev", withAutopilot: true, open: true),
+    .init(note: "버렸으면 정리할 것 없음",
+          branches: #"{"discarded":[{"repo":"/r/a","source":"autopilot"}],"end":{"/r/a":{"autopilot/x":"c0"}},"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}}}"#,
+          steps: "autopilot>dev", withAutopilot: true, open: false),
+    .init(note: "커밋이 있으면 정리 기다림이 아니라 합치기 기다림(apMergeOpen 쪽)",
+          branches: #"{"end":{"/r/a":{"autopilot/x":"c1"}},"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}}}"#,
+          steps: "autopilot>dev", withAutopilot: true, open: false),
+    .init(note: "끝 머리를 모르면(끝 정리 전·옛 실행) 커밋이 있다고 봐 합치기 기다림 쪽",
+          branches: #"{"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}}}"#, steps: "autopilot>dev", withAutopilot: true, open: false),
+    .init(note: "가지 기록이 없는 실행(git 저장소가 아님)은 정리할 가지가 없음", branches: #"{}"#, steps: "", withAutopilot: true, open: false),
+    .init(note: "Jira: 한 스토리를 live 에 합쳤고 다른 스토리는 합친 작업 없이 남음 → 그 스토리 가지 정리 기다림",
+          branches: #"{"promoted":[{"at":10,"into":"live","repo":"/r/a","source":"story:S2"}],"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0"}}},"S2":{"repos":{"/r/a":{"base":"c0","branch":"f/S2","head":"h2"}}}}}"#,
+          steps: "autopilot>dev autopilot>live@dev", withAutopilot: false, open: true),
+    .init(note: "Jira: 빈 스토리를 버렸으면 정리할 것 없음",
+          branches: #"{"discarded":[{"repo":"/r/a","source":"story:S1"}],"promoted":[{"at":10,"into":"live","repo":"/r/a","source":"story:S2"}],"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0"}}},"S2":{"repos":{"/r/a":{"base":"c0","branch":"f/S2","head":"h2"}}}}}"#,
+          steps: "autopilot>dev autopilot>live@dev", withAutopilot: false, open: false),
+    .init(note: "G4 와 함께: 합치지 못한 작업이 있는 스토리는 정리가 아니라 합치기 기다림",
+          branches: #"{"repos":{"/r/a":{"base":{"branch":"live","head":"c0"},"work":"autopilot/x"}},"stories":{"S1":{"repos":{"/r/a":{"base":"c0","branch":"f/S1","head":"c0","unmerged":[{"task":"f/S1/T1","why":"미통과"}]}}}}}"#,
+          steps: "autopilot>dev", withAutopilot: false, open: false),
+]
+
+@Suite("자율주행 정리 기다림") struct CleanupOpenTests {
+    @Test("합칠 것은 남지 않았고 버리지도 합치지도 않은 빈 합칠 쪽이 있으면 정리 기다림", arguments: cleanupRows)
+    func 표(_ r: CleanupRow) {
+        let br = object(r.branches)
+        #expect(apCleanupOpen(br, steps: steps(r.steps), stories: r.withAutopilot) == r.open)
+        // 정리 기다림과 합치기 기다림은 함께 참이 되지 않는다
+        if r.open { #expect(!apMergeOpen(br, steps: steps(r.steps), stories: r.withAutopilot)) }
     }
 }

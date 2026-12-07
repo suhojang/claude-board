@@ -94,6 +94,9 @@ public func apMergeSources(_ br: [String: Any], stories withAutopilot: Bool) -> 
 // autopilot: 가지를 만든 모든 저장소에서 자율주행 가지(repos.<저장소>.work)의 끝 머리가 출발 가지의 출발 때 머리(repos.<저장소>.base.head)와 같다.
 // 출발 전 자율주행 가지를 이어받은 실행(⑪-2 seed)은 뼈대·시나리오 커밋이 출발 머리 뒤에 있어 비지 않은 것으로 본다.
 // story:<키>: 스토리 가지를 만든 저장소(head 있음)마다 스토리 가지 머리(head, 작업을 합칠 때 엔진이 옮김)가 만든 때 머리(base)와 같다 — 합친 작업이 없다.
+// 그리고 그 저장소 기록에 합치지 못한 작업(unmerged — 판정을 통과했지만 스토리 가지에 들이지 못해 엔진이 "사람이 합칩니다"로 남긴 것, 실패한 작업)이
+// 없다(2026-12-07 2차 최종 검토 G4: 그 작업 가지의 커밋은 스토리 버리기가 함께 지운다). 건너뛴 작업("건너뜀: " 까닭)은 시작하지 않아 작업 가지에
+// 커밋이 없으므로 세지 않는다(엔진 skipUnit 은 가지를 만들지 않는다).
 // 끝 머리·출발 머리가 없으면(끝 정리 전·옛 실행) 모르므로 커밋이 있다고 본다(합치기를 숨기지 않는 쪽). 기존 가지끼리 올리는 쪽(branch:)은 늘 거짓
 public func apSourceEmpty(_ br: [String: Any], source: String) -> Bool {
     func text(_ v: Any?) -> String? { (v as? String).flatMap { $0.isEmpty ? nil : $0 } }
@@ -110,7 +113,10 @@ public func apSourceEmpty(_ br: [String: Any], source: String) -> Bool {
     guard source.hasPrefix("story:") else { return false }
     let made = apStoryRepos((br["stories"] as? [String: Any])?[String(source.dropFirst(6))]).values.filter { $0["head"] != nil }
     guard !made.isEmpty else { return false }
-    return made.allSatisfy { e in text(e["head"]).map { $0 == text(e["base"]) } ?? false }
+    return made.allSatisfy { e in
+        let unmerged = (e["unmerged"] as? [Any] ?? []).filter { !(((($0 as? [String: Any])?["why"] as? String) ?? "").hasPrefix("건너뜀: ")) }
+        return unmerged.isEmpty && (text(e["head"]).map { $0 == text(e["base"]) } ?? false)
+    }
 }
 
 // 보드가 지금 git 으로 본 합칠 쪽 하나(2026-12-07 화면 다시 짜기 2차 최종 검토 B1) — 실행 끝에 적어 둔 머리(apSourceEmpty)만 보면 끝난 뒤
@@ -176,6 +182,16 @@ public func apMergeOpen(_ br: [String: Any], steps: [APStep], stories withAutopi
     if sources.contains(where: { !discarded.contains($0) && !reached($0) && !apSourceEmpty(br, source: $0) }) { return true }
     if let last = steps.last, last.from != "autopilot", sources.contains(where: reached), !done(nil, last.into) { return true }
     return false
+}
+
+// 끝났고 합칠 것은 없지만 아직 버리지 않은 가지가 남았는가(2026-12-07 2차 최종 검토 G3) — 보드 본체·미니의 끝난 실행 줄 "정리 기다림"과
+// 원문 지우기 막기. 커밋 0개로 끝난 실행(가장 흔한 오류: 첫 할 일에서 claude 가 뜨지 못함)은 apMergeOpen 이 거짓이라 끝난 실행 줄에서 사라졌는데,
+// 가지(따로 작업 트리면 작업 폴더도)는 남는다. 합칠 것이 남지 않았고(apMergeOpen 거짓) 합칠 쪽 가운데 버리지도 합치지도 않았고 이 실행의 커밋이 없는
+// (apSourceEmpty) 것이 있으면 참. 엔진의 3시간 요약(apRunMergeOpen)은 합치기를 기다리는 실행만 알리고 이것은 세지 않는다(바깥 알림에 정리 일은 싣지 않음)
+public func apCleanupOpen(_ br: [String: Any], steps: [APStep], stories withAutopilot: Bool) -> Bool {
+    guard !((br["repos"] as? [String: Any]) ?? [:]).isEmpty, !apMergeOpen(br, steps: steps, stories: withAutopilot) else { return false }
+    let discarded = apDiscardedSources(br), promoted = Set(apPromotedRows(br).map(\.source))
+    return apMergeSources(br, stories: withAutopilot).contains { !discarded.contains($0) && !promoted.contains($0) && apSourceEmpty(br, source: $0) }
 }
 
 // 지난 실행 목록의 합치기 상태 표지. 색은 보드가 정한다(버림 흐림·합침 초록·기다림 노랑, 섞임은 기다림이 있으면 노랑 아니면 초록)

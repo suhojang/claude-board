@@ -176,6 +176,7 @@ struct APRun: Equatable, Identifiable {
     var units: [APUnit] = []
     var wrapped = false                 // 끝 정리(하네스 끝 검사·기록)를 마침 — 엔진 finish 가 받는 실행
     var mergeWaiting = false            // 끝났고 합치기·승격에 남은 단계가 있음(보드 본체의 끝난 실행 줄, 2단계 5-3)
+    var cleanupWaiting = false          // 끝났고 합칠 것은 없지만 버리지 않은 가지가 남음(커밋 0개로 끝난 실행, 끝난 실행 줄 "정리 기다림" — 규칙 apCleanupOpen, 2차 최종 검토 G3)
     var stashes: [APStash] = []         // 읽기 전용 자리에 남은 변경을 엔진이 보관한 것(branches.stashed, 5-3b ①)
     var inbox: [APInboxEntry] = []      // 방향을 바꿀 말 — 엔진이 받은 것과 어떻게 됐는지(run.json inbox, 2단계 5-4)
     var restart: APRestartMark?         // 멈추고 다시 출발 — 엔진이 받은 것(run.json restart, 5-4)
@@ -325,7 +326,9 @@ struct APRun: Equatable, Identifiable {
         if x.repos.isEmpty { x.repos = Array(Set(x.units.map(\.cwd).filter { !$0.isEmpty })).sorted() }
         x.wrapped = r["wrapped"] != nil
         if x.wrapped, !repos.isEmpty, !x.active {
-            x.mergeWaiting = apMergeOpen(br, steps: apPromotion(x.project), stories: x.jira ? x.units.contains { $0.story == nil } : true)
+            let steps = apPromotion(x.project), withAutopilot = x.jira ? x.units.contains { $0.story == nil } : true
+            x.mergeWaiting = apMergeOpen(br, steps: steps, stories: withAutopilot)
+            x.cleanupWaiting = !x.mergeWaiting && apCleanupOpen(br, steps: steps, stories: withAutopilot)
         }
         return x
     }
@@ -439,7 +442,7 @@ struct APLogGroup: Identifiable {
     // 지난 실행에서 거른 프로젝트(nil 이면 모든 프로젝트). 2차 단계 2(2026-11-10): 지난 실행 화면은 목록만이고 실행을 누르면 결과 리뷰 시트(APMerge)가 열린다 —
     // 상세(apHistoryPick 으로 고른 실행의 단위별 결과)는 읽지 않는다
     @Published var historyProject: String? { didSet { if historyProject != oldValue { tick() } } }
-    @Published private(set) var awaiting: [APRun] = []    // 끝났고 합치기·승격을 기다리는 실행(최근 것부터) — 보드 본체의 끝난 실행 줄
+    @Published private(set) var awaiting: [APRun] = []    // 끝났고 합치기·승격을 기다리거나 버리지 않은 빈 가지가 남은 실행(최근 것부터) — 보드 본체의 끝난 실행 줄
     @Published var screen: APScreen = .board { didSet { if screen != oldValue { tick() } } }
     @Published var awaitingOpen = false   // 접힌 "결과 리뷰 기다림 n" 줄을 펼쳤나(보드 본체·미니가 함께, 디버거 4·6 고침)
     private var cache: [String: (stamp: [Double], run: APRun?)] = [:]
@@ -495,8 +498,9 @@ struct APLogGroup: Identifiable {
             guard var r = run else { continue }
             r.alive = r.pid > 0 && (kill(r.pid, 0) == 0 || errno == EPERM)
             if r.active { live.append(r) }
-            // 끝난 실행 줄은 저장소가 아직 있는 것만(장난감·지운 저장소의 옛 실행은 그리지 않는다) — 파일 있는지만 본다
-            if !r.active, r.mergeWaiting, (later[r.id] ?? 0) < nowTs, r.repos.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) { waiting.append(r) }
+            // 끝난 실행 줄은 저장소가 아직 있는 것만(장난감·지운 저장소의 옛 실행은 그리지 않는다) — 파일 있는지만 본다.
+            // 커밋 0개로 끝난 실행(오류·중단 포함)도 버리지 않은 가지가 남았으면 "정리 기다림"으로(2차 최종 검토 G3)
+            if !r.active, r.mergeWaiting || r.cleanupWaiting, (later[r.id] ?? 0) < nowTs, r.repos.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) { waiting.append(r) }
             if name == viewing { view = r }
         }
         cache = cache.filter { seen.contains($0.key) }
@@ -1669,6 +1673,8 @@ struct APEndedLine: View, Equatable {
     @State private var hover = false
     static func == (a: APEndedLine, b: APEndedLine) -> Bool { a.run == b.run && a.compact == b.compact }
 
+    // 줄 끝 건너가기 — 합칠 것이 있으면 결과 리뷰, 커밋 없이 끝나 버리지 않은 가지만 남았으면 정리 기다림(2차 최종 검토 G3). 누르면 둘 다 결과 리뷰
+    private var pill: String { run.mergeWaiting ? "결과 리뷰" : "정리 기다림" }
     // 결과 한 줄 — "4개 중 2개 성공"(뒤에 실패·한도·건너뜀·중단 수는 도움말)
     private var score: String { "\(run.units.count)개 중 \(run.passed)개 성공" }
     private var scoreFull: String {
@@ -1692,7 +1698,7 @@ struct APEndedLine: View, Equatable {
                         Spacer(minLength: 4)
                         // 오류로 멈춘 실행은 미니에서도 표시(디버거 3 고침) — 자리가 좁아 짧은 글, 까닭은 도움말
                         if run.state == "error" { APChip(text: "오류", color: sc.1, strong: true) }
-                        APGoPill(title: "결과 리뷰", color: APColor.wait, hover: hover)
+                        APGoPill(title: pill, color: APColor.wait, hover: hover)
                     }
                 } else {
                     // 보드 폭이 좁아(380pt 안팎) 세 줄 — 위: 표지·제목·끝 상태, 가운데: 할 일 막대, 아래: 결과·건너가기
@@ -1707,7 +1713,7 @@ struct APEndedLine: View, Equatable {
                         HStack(spacing: 6) {
                             Text(score).boardFont(APType.body, weight: .medium).monospacedDigit().lineLimit(1)
                             Spacer(minLength: 4)
-                            APGoPill(title: "결과 리뷰", color: APColor.wait, hover: hover)
+                            APGoPill(title: pill, color: APColor.wait, hover: hover)
                         }
                     }
                 }
@@ -1721,7 +1727,8 @@ struct APEndedLine: View, Equatable {
         .buttonStyle(.plain)
         .clickable($hover)
         .hint("\(apRunTitle(run)) 실행(\(run.name))이 끝났습니다. \(scoreFull)."
-              + (run.state == "error" && !run.reason.isEmpty ? " 오류로 멈춤: " + apRunWords(run, apPlain(run.reason)) : "") + " 눌러서 결과 리뷰(바뀐 줄을 보고 합치기)")
+              + (run.state == "error" && !run.reason.isEmpty ? " 오류로 멈춤: " + apRunWords(run, apPlain(run.reason)) : "")
+              + (run.mergeWaiting ? " 눌러서 결과 리뷰(바뀐 줄을 보고 합치기)" : " 커밋 없이 끝나 합칠 것은 없고 가지가 남았습니다. 눌러서 결과 리뷰(가지 정리)"))
         .accessibilityIdentifier("ap-ended-\(run.id)")
     }
 }
@@ -1759,12 +1766,14 @@ struct APEndedBlock: View {
     private func fold(_ list: [APRun]) -> some View {
         let open = ap.awaitingOpen
         let errors = list.filter { $0.state == "error" }.count
+        let cleanup = list.filter { !$0.mergeWaiting }.count   // 커밋 없이 끝나 가지 정리만 남은 실행(2차 최종 검토 G3)
+        let head = cleanup == list.count ? "정리 기다림" : "결과 리뷰 기다림"
         return Button { withAnimation(foldSpring) { ap.awaitingOpen.toggle() } } label: {
             HStack(spacing: compact ? 6 : 7) {
                 Image(systemName: "chevron.right").font(.system(size: compact ? 9 : 10, weight: .bold)).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
                 Image(systemName: "steeringwheel").font(.system(size: compact ? 11 : 13, weight: .bold)).foregroundStyle(Palette.accent)
-                Text("결과 리뷰 기다림 \(list.count)").boardFont(compact ? APType.body : APType.label, weight: .bold).monospacedDigit().lineLimit(1)
+                Text("\(head) \(list.count)").boardFont(compact ? APType.body : APType.label, weight: .bold).monospacedDigit().lineLimit(1)
                 if errors > 0 { APChip(text: compact ? "오류 \(errors)" : "오류로 멈춤 \(errors)", color: APColor.fail, strong: true) }
                 Spacer(minLength: 4)
                 Text(open ? "접기" : "펼치기").boardFont(APType.note).foregroundStyle(.secondary).fixedSize()
@@ -1777,7 +1786,8 @@ struct APEndedBlock: View {
         }
         .buttonStyle(.plain)
         .clickable($hover)
-        .hint("끝났고 결과 리뷰(바뀐 줄을 보고 합치기)를 기다리는 실행 \(list.count)개" + (errors > 0 ? "(오류로 멈춤 \(errors)개)" : "") + ". 눌러서 " + (open ? "접기" : "펼치기"))
+        .hint("끝났고 결과 리뷰(바뀐 줄을 보고 합치기)를 기다리는 실행 \(list.count)개" + (errors > 0 ? "(오류로 멈춤 \(errors)개)" : "")
+              + (cleanup > 0 ? ". 그 가운데 \(cleanup)개는 커밋 없이 끝나 가지 정리만 남았습니다" : "") + ". 눌러서 " + (open ? "접기" : "펼치기"))
         .accessibilityIdentifier("ap-ended-fold")
     }
 }
@@ -8748,7 +8758,7 @@ struct APMergeSheet: View {
 
     // 아래 줄 — 다음에 할 것. 합칠 단계가 남았으면 주 단추는 오른쪽 칸의 지금 누를 단계이고, 남지 않았으면 이어 가기가 주 단추
     private var foot: some View {
-        let waiting = m.v?.run.mergeWaiting == true
+        let waiting = m.v.map { $0.run.mergeWaiting || $0.run.cleanupWaiting } ?? false   // 정리 기다림도 끝난 실행 줄에 보이므로 "나중에"(G3)
         return VStack(alignment: .leading, spacing: 8) {
             if confirmContinue, let r = m.detail?.run { continueConfirm(r) }
             footRow(waiting)
