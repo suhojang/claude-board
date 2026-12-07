@@ -37,6 +37,12 @@ private let guardRows: [GuardRow] = [
     .init(note: "폴더가 여럿이면 폴더 이름을 붙임", base: [m("CLAUDE.md", "aa/10", "/w/a"), m("CLAUDE.md", "aa/10", "/w/b")],
           now: [m("CLAUDE.md", "aa/10", "/w/a"), m("CLAUDE.md", "zz/11", "/w/b")], folders: ["/w/a", "/w/b"],
           drift: [APHarnessDrift(path: "b/CLAUDE.md", change: "changed")], paused: true),
+    .init(note: "깊이 5 작업 폴더(a/b/c/d/e) 단위 앞: 그 폴더에 없던 .claude/settings.json 이 생기면 일시정지(엔진은 단위 작업 폴더 사슬을 깊이와 상관없이 잰다)",
+          base: [m("CLAUDE.md", "aa/10")], now: [m("CLAUDE.md", "aa/10"), m("a/b/c/d/e/.claude/settings.json", "ff/50")],
+          drift: [APHarnessDrift(path: "a/b/c/d/e/.claude/settings.json", change: "added")], paused: true),
+    .init(note: "깊이 5 작업 폴더의 .claude 가 바로 가기로 생겨도 종류로 잡혀 일시정지",
+          base: [m("CLAUDE.md", "aa/10")], now: [m("CLAUDE.md", "aa/10"), m("a/b/c/d/e/.claude", "link:/tmp/x/0")],
+          drift: [APHarnessDrift(path: "a/b/c/d/e/.claude", change: "added")], paused: true),
     .init(note: "기준이 없으면(출발 때 지문이 없는 옛 실행) 보지 않음", base: nil, now: [m(".claude/settings.json", "dd/90")], drift: [m(".claude/settings.json", "dd/90")].map { APHarnessDrift(path: $0.path, change: "added") }, paused: false),
 ]
 
@@ -86,6 +92,37 @@ private let guardRows: [GuardRow] = [
         #expect(apHarnessMarkKeysAmbiguous(["/w/x/app", "/w/y/app"]))
         #expect(!apHarnessMarkKeysAmbiguous(["/w/x/app", "/w/y/web"]))
         #expect(!apHarnessMarkKeysAmbiguous(["/w/x/app"]))
+    }
+
+    // 단위 작업 폴더 사슬: 하네스 폴더(저장소 뿌리)에서 작업 폴더까지 모든 폴더, 깊이 상한 없음
+    static let chainRows: [(cwds: [String], folders: [String], want: [String], note: String)] = [
+        (["/w/r/a/b/c/d/e"], ["/w/r"], ["/w/r", "/w/r/a", "/w/r/a/b", "/w/r/a/b/c", "/w/r/a/b/c/d", "/w/r/a/b/c/d/e"], "깊이 5 작업 폴더: 뿌리부터 그 폴더까지 여섯"),
+        (["/w/r"], ["/w/r"], ["/w/r"], "작업 폴더가 뿌리면 뿌리만"),
+        (["/w/r/a/b", "/w/r/a/c"], ["/w/r"], ["/w/r", "/w/r/a", "/w/r/a/b", "/w/r/a/c"], "두 단위가 겹치는 폴더는 한 번만"),
+        (["/w/r/a/b/"], ["/w/r/"], ["/w/r", "/w/r/a", "/w/r/a/b"], "끝 빗금은 뗌"),
+        (["/w/rx/a"], ["/w/r"], [], "이름이 같은 글자로 시작할 뿐인 폴더는 밖"),
+        (["/w/s/a"], ["/w/r"], [], "하네스 폴더 밖 작업 폴더는 넣지 않음(엔진은 그 폴더를 하네스 폴더로 둔다)"),
+        (["/w/r/sub/x/y"], ["/w/r", "/w/r/sub"], ["/w/r/sub", "/w/r/sub/x", "/w/r/sub/x/y"], "품은 하네스 폴더가 여럿이면 가장 깊은 것부터"),
+    ]
+    @Test("단위 작업 폴더 사슬(3.4.1): 하네스 폴더에서 작업 폴더까지, 깊이와 상관없이", arguments: chainRows)
+    func 사슬(row: (cwds: [String], folders: [String], want: [String], note: String)) {
+        #expect(apHarnessChainDirs(cwds: row.cwds, folders: row.folders).map(\.path) == row.want, "\(row.note)")
+    }
+    @Test("사슬 폴더의 rel 은 하네스 폴더 안 상대 경로(뿌리는 빈 글자)")
+    func 사슬상대() {
+        let c = apHarnessChainDirs(cwds: ["/w/r/a/b/c/d/e"], folders: ["/w/r"])
+        #expect(c.map(\.rel) == ["", "a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"] && Set(c.map(\.folder)) == ["/w/r"])
+    }
+
+    @Test("새 단위 앞(모델 세션 전)이면 이어받을 세션이 없으니 재개부터 하는 길을 알림")
+    func 세션전글() {
+        let base = [m("CLAUDE.md", "aa/10")], now = [m("CLAUDE.md", "zz/11")]
+        let open = apHarnessGuard(base: base, folders: ["/w/a"], files: FakeHarnessFiles(now: now)) ?? ""
+        let before = apHarnessGuard(base: base, folders: ["/w/a"], files: FakeHarnessFiles(now: now), sessionOpen: false) ?? ""
+        #expect(open.contains("되돌린 뒤 터미널로 이어받아") && !open.contains("아직 모델 세션이 열리지 않아"))
+        #expect(before.contains("아직 모델 세션이 열리지 않아 지금은 터미널로 이어받을 수 없으니") && before.contains("되돌린 뒤 재개하고 모델 세션이 열리면")
+                && before.contains("새로 출발해도 됩니다") && !before.contains("—"))
+        #expect(before.hasPrefix("보안: 하네스가 출발 때와 달라(CLAUDE.md 바뀜)"))
     }
 
     @Test("까닭 글은 세 곳까지와 나머지 수")

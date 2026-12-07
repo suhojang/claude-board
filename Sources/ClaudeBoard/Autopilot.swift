@@ -7639,6 +7639,12 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         apWhenNoSheet { APStart.shared.open() }
     }
 
+    // 다시 보기 단추: 지난 엔진 결과(거절 상자 등)는 치우고 다시 읽는다 — 새 확인 글 옆에 앞 결과가 남지 않게(엔진을 부른 뒤의 reload 는 결과를 남긴다)
+    func refresh() {
+        result = nil
+        reload()
+    }
+
     // run.json 을 다시 읽고 git 을 다시 본다
     func reload() {
         guard let run = APRun.parse(id: (dir as NSString).lastPathComponent, dir: dir), let r = apRead(dir + "/run.json") as? [String: Any] else { v = nil; return }
@@ -8104,7 +8110,7 @@ struct APMergeSheet: View {
                 }
                 APInfo(text: "실행이 끝나도 가지는 그대로 남고, 사람이 바뀐 줄을 본 뒤 단계마다 합칩니다. 가지를 움직이는 일은 모두 사람이 누를 때 엔진 finish 가 합니다")
                 Spacer(minLength: 4)
-                APButton(title: "다시 보기", icon: "arrow.clockwise", enabled: m.busy == nil && !m.reading, help: "run.json 과 가지를 다시 읽습니다(저장소에서 사람이 고친 뒤)", axid: "ap-merge-reload") { m.reload() }
+                APButton(title: "다시 보기", icon: "arrow.clockwise", enabled: m.busy == nil && !m.reading, help: "run.json 과 가지를 다시 읽습니다(저장소에서 사람이 고친 뒤)", axid: "ap-merge-reload") { m.refresh() }
                 APButton(title: "닫기", enabled: m.busy == nil, help: "가지는 그대로 남습니다", axid: "ap-merge-close") { m.close() }
             }
             // 첫 줄에는 늘 같은 폭의 것만 둔다 — 엔진이 하는 일(스토리 키·"합치지 못한 작업 가지까지 지우기" 등)·읽는 중 꼬리표·출발 준비로 돌아가기를

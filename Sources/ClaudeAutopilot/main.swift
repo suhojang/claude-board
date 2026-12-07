@@ -742,8 +742,10 @@ struct HarnessScan {
     }
 }
 
-// 폴더마다 깊이 4 까지 내려가며 하네스 파일을 모은다. `.claude/` 는 안을 모두 담되 worktrees/(작업 트리)·.cc-writes/(claude 의 임시 자리)는 뺀다
-func scanHarness(_ folders: [String]) -> HarnessScan {
+// 폴더마다 깊이 4 까지 내려가며 하네스 파일을 모은다. `.claude/` 는 안을 모두 담되 worktrees/(작업 트리)·.cc-writes/(claude 의 임시 자리)는 뺀다.
+// chains(3.4.1): 단위 작업 폴더에서 저장소 뿌리까지의 폴더들(규칙 apHarnessChainDirs)은 깊이와 상관없이 그 폴더 바로 아래 하네스를 함께 잰다 —
+// claude 는 작업 폴더와 그 위의 하네스를 읽으므로 깊은 작업 폴더의 .claude 가 상한 밖에 있으면 안 된다. `.claude` 가 링크·파일이어도 종류로 남긴다
+func scanHarness(_ folders: [String], chains: [APHarnessChainDir] = []) -> HarnessScan {
     var s = HarnessScan()
     var budget = harnessTotalCap
     // 보통 파일은 1차와 같은 지문 줄(sha256·크기). 상한을 넘으면 크기만("large"), 링크·FIFO·소켓·장치는 내용 없이 종류만 — 끝 검사에서 "바뀜"으로 잡힌다
@@ -757,6 +759,33 @@ func scanHarness(_ folders: [String]) -> HarnessScan {
         default: break
         }
     }
+    // 한 이름을 본다: 하네스면 담고 true, 아니면 false(내려갈지는 부르는 쪽이 정한다). 같은 자리는 한 번만(깊이 훑기와 사슬이 겹친다)
+    var seen = Set<String>()
+    func visit(_ folder: String, _ r: String, _ name: String) -> Bool {
+        let p = folder + "/" + r
+        if name == ".claude" {
+            guard seen.insert(folder + "\0" + r).inserted else { return true }
+            guard isDir(p), !isLink(p) else { add(folder, r); return true }   // 링크·파일인 .claude 는 종류로 남긴다
+            s.claudeDirs.append(p)
+            if isDir(p + "/.cc-writes"), !isLink(p + "/.cc-writes") { s.ccWrites.append(p + "/.cc-writes") }
+            // worktrees/ 안은 프로젝트 흐름이 만든 git 작업 트리(빌드 결과까지)일 수 있어 내려가지 않는다. enumerator 는 링크 폴더로 내려가지 않는다(실측)
+            var inner: [String] = []
+            if let en = fm.enumerator(atPath: p) {
+                while let x = en.nextObject() as? String {
+                    if x == "worktrees" || x == ".cc-writes" { en.skipDescendants(); continue }
+                    inner.append(x)
+                }
+            }
+            // 폴더만 빼고 모두 add 에 넘긴다(isDir 은 링크를 따라가므로 쓰지 않는다 — 폴더를 가리키는 링크도 종류로 남는다)
+            for f in inner.sorted() where !(isDir(p + "/" + f) && !isLink(p + "/" + f)) { add(folder, r + "/" + f) }
+            return true
+        }
+        if harnessNames.contains(name), isLink(p) || !isDir(p) {
+            if seen.insert(folder + "\0" + r).inserted { add(folder, r) }
+            return true
+        }
+        return false
+    }
     for folder in folders {
         var level = [""], depth = 0
         while !level.isEmpty, depth <= 4 {
@@ -766,30 +795,30 @@ func scanHarness(_ folders: [String]) -> HarnessScan {
                 for name in ((try? fm.contentsOfDirectory(atPath: d)) ?? []).sorted() {
                     let r = rel.isEmpty ? name : rel + "/" + name
                     let p = folder + "/" + r
-                    if name == ".claude", isDir(p), !isLink(p) {
-                        s.claudeDirs.append(p)
-                        if isDir(p + "/.cc-writes"), !isLink(p + "/.cc-writes") { s.ccWrites.append(p + "/.cc-writes") }
-                        // worktrees/ 안은 프로젝트 흐름이 만든 git 작업 트리(빌드 결과까지)일 수 있어 내려가지 않는다. enumerator 는 링크 폴더로 내려가지 않는다(실측)
-                        var inner: [String] = []
-                        if let en = fm.enumerator(atPath: p) {
-                            while let x = en.nextObject() as? String {
-                                if x == "worktrees" || x == ".cc-writes" { en.skipDescendants(); continue }
-                                inner.append(x)
-                            }
-                        }
-                        // 폴더만 빼고 모두 add 에 넘긴다(isDir 은 링크를 따라가므로 쓰지 않는다 — 폴더를 가리키는 링크도 종류로 남는다)
-                        for f in inner.sorted() where !(isDir(p + "/" + f) && !isLink(p + "/" + f)) { add(folder, r + "/" + f) }
-                    } else if harnessNames.contains(name), isLink(p) || !isDir(p) {
-                        add(folder, r)
-                    } else if isDir(p), !isLink(p), !harnessWalkSkip.contains(name) {
-                        next.append(r)
-                    }
+                    if visit(folder, r, name) { continue }
+                    if isDir(p), !isLink(p), !harnessWalkSkip.contains(name) { next.append(r) }
                 }
             }
             level = next; depth += 1
         }
     }
+    // 단위 작업 폴더 사슬: 그 폴더 바로 아래의 하네스 이름만(.claude 는 안까지). 사슬 폴더가 링크·없는 자리면 읽지 않는다(작업 폴더는 출발 때 실제 경로)
+    for c in chains where folders.contains(c.folder) {
+        let d = c.path
+        guard isDir(d), !isLink(d) else { continue }
+        for name in ((try? fm.contentsOfDirectory(atPath: d)) ?? []).sorted() where name == ".claude" || harnessNames.contains(name) {
+            _ = visit(c.folder, c.rel.isEmpty ? name : c.rel + "/" + name, name)
+        }
+    }
     return s
+}
+
+// 단위 작업 폴더 사슬(규칙 apHarnessChainDirs): 작업 폴더와 하네스 폴더를 모두 실제 경로로 풀어 견주고, 폴더는 받은 글자(지문 열쇠)로 돌려준다
+func harnessChains(_ cwds: [String], folders: [String]) -> [APHarnessChainDir] {
+    let canon = folders.map(canonical)
+    return apHarnessChainDirs(cwds: cwds.map(canonical), folders: canon).compactMap { c in
+        canon.firstIndex(of: c.folder).map { APHarnessChainDir(folder: folders[$0], rel: c.rel) }
+    }
 }
 
 // 단위 작업 폴더들의 저장소 뿌리(저장소가 아니면 그 폴더). 같은 뿌리는 한 번만
@@ -806,10 +835,10 @@ func harnessFolders(_ cwds: [String]) -> [String] {
 }
 
 // 출발 때: 사본(<엔진 전용 폴더>/harness/<폴더 번호>/<상대 경로>)과 지문(manifest.json)을 남기고 run.json 에 넣을 요약을 돌려준다
-func harnessSnapshot(_ folders: [String], to dir: String) -> [String: Any] {
+func harnessSnapshot(_ folders: [String], cwds: [String], to dir: String) -> [String: Any] {
     try? fm.removeItem(atPath: dir)
     mkdirPrivate(dir)
-    let s = scanHarness(folders)
+    let s = scanHarness(folders, chains: harnessChains(cwds, folders: folders))
     var budget = harnessTotalCap
     for f in s.files {
         guard let folder = f["folder"] as? String, let rel = f["path"] as? String, let i = folders.firstIndex(of: folder) else { continue }
@@ -819,7 +848,7 @@ func harnessSnapshot(_ folders: [String], to dir: String) -> [String: Any] {
         try? fm.createDirectory(atPath: (dst as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         writePrivate(dst, d)
     }
-    let manifest: [String: Any] = ["folders": folders, "files": s.files, "claude_dirs": s.claudeDirs, "cc_writes": s.ccWrites,
+    let manifest: [String: Any] = ["folders": folders, "cwds": cwds, "files": s.files, "claude_dirs": s.claudeDirs, "cc_writes": s.ccWrites,
                                    "base": s.base, "at": r3(now())]
     writePrivate(dir + "/manifest.json", Data(jsonText(manifest, pretty: true).utf8))
     return ["base": s.base, "files": s.files.count, "folders": folders, "copy": dir]
@@ -827,7 +856,8 @@ func harnessSnapshot(_ folders: [String], to dir: String) -> [String: Any] {
 
 // 하네스 다시 재기의 진짜 어댑터(규칙 apHarnessGuard, 3.4.1): scanHarness 와 같은 자리·같은 지문(sha256/크기)
 struct EngineHarnessFiles: APHarnessFiles {
-    func scan(_ folders: [String]) -> [APHarnessMark] { scanHarness(folders).files.map(harnessMark) }
+    var cwds: [String] = []     // 단위 작업 폴더(manifest cwds) — 그 사슬은 깊이와 상관없이 잰다
+    func scan(_ folders: [String]) -> [APHarnessMark] { scanHarness(folders, chains: harnessChains(cwds, folders: folders)).files.map(harnessMark) }
 }
 func harnessMark(_ f: [String: Any]) -> APHarnessMark {
     APHarnessMark(folder: f["folder"] as? String ?? "", path: f["path"] as? String ?? "", mark: "\(f["sha256"] ?? "")/\(f["size"] ?? 0)")
@@ -837,14 +867,15 @@ func harnessMark(_ f: [String: Any]) -> APHarnessMark {
 func harnessCheck(manifestDir dir: String) -> [String: Any]? {
     guard let m = readJSON(dir + "/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
     let hadClaude = Set(m["claude_dirs"] as? [String] ?? []), hadCC = Set(m["cc_writes"] as? [String] ?? [])
+    let chains = harnessChains(m["cwds"] as? [String] ?? [], folders: folders)
     var cleaned: [String] = []
-    for cc in scanHarness(folders).ccWrites where !hadCC.contains(cc) && (try? fm.contentsOfDirectory(atPath: cc))?.isEmpty == true {
+    for cc in scanHarness(folders, chains: chains).ccWrites where !hadCC.contains(cc) && (try? fm.contentsOfDirectory(atPath: cc))?.isEmpty == true {
         guard rmdir(cc) == 0 else { continue }
         cleaned.append(cc)
         let parent = (cc as NSString).deletingLastPathComponent
         if !hadClaude.contains(parent), (try? fm.contentsOfDirectory(atPath: parent))?.isEmpty == true, rmdir(parent) == 0 { cleaned.append(parent) }
     }
-    let s = scanHarness(folders)
+    let s = scanHarness(folders, chains: chains)
     func key(_ f: [String: Any]) -> String { "\(f["folder"] ?? "")/\(f["path"] ?? "")" }
     var before: [String: String] = [:], after: [String: String] = [:]
     for f in m["files"] as? [[String: Any]] ?? [] { before[key(f)] = "\(f["sha256"] ?? "")" }
@@ -2115,6 +2146,7 @@ struct EngineTakeoverWorld: APTakeoverWorld {
     let projects: [String]
     let places: [String: Place]
     let harnessFolders: [String]
+    var harnessCwds: [String] = []   // 단위 작업 폴더(manifest cwds, 3.4.1) — 하네스 다시 재기와 같은 사슬
     let scenarioFiles: [String]
     let me: pid_t
     // 한 번 잰 하네스 지문(3.4.1): 돌려주기 확인과 하네스 다시 재기의 새 기준이 같은 순간의 지문을 보게(잰 사이에 바뀐 것이 기준에 들지 않게)
@@ -2169,7 +2201,7 @@ struct EngineTakeoverWorld: APTakeoverWorld {
     }
     func harness() -> [String: String] {
         var out: [String: String] = [:]
-        for m in harnessSnapshot ?? EngineHarnessFiles().scan(harnessFolders) { out[harnessKey(m)] = m.mark }
+        for m in harnessSnapshot ?? EngineHarnessFiles(cwds: harnessCwds).scan(harnessFolders) { out[harnessKey(m)] = m.mark }
         return out
     }
     // 이어받기 표지의 하네스 열쇠(폴더가 여럿이면 끝 이름 + 경로). 지문 꼴은 harnessMark 와 같다(sha256/크기)
@@ -2434,7 +2466,7 @@ final class Engine {
         var places: [String: EngineTakeoverWorld.Place] = [:]
         for r in repos where gitDirOK(r) { places[r] = .init(wt: wt(r), pin: pin(r)) }
         let folders = ((run["harness"] as? [String: Any])?["folders"] as? [String]) ?? []
-        return EngineTakeoverWorld(projects: transcriptRoots, places: places, harnessFolders: folders, scenarioFiles: scenarioSources(), me: getpid())
+        return EngineTakeoverWorld(projects: transcriptRoots, places: places, harnessFolders: folders, harnessCwds: harnessCwds, scenarioFiles: scenarioSources(), me: getpid())
     }
     // 이어받는다 — claude·판정·대기는 이미 멈췄다(일시정지와 같은 길). 표지(가지·머리·대화 기록 크기·하네스·시나리오 지문)를 단위 기록에 남기고
     // 상태를 taken_over 로. 멈출 선 자리는 놓고(돌려주면 slotTick 이 다시 잡음) 같은 경로 자리는 그대로 쥔다(설계 판단)
@@ -2492,7 +2524,7 @@ final class Engine {
         }
         // 하네스는 한 번만 재어 돌려주기 확인과 새 기준에 같은 지문을 쓴다(3.4.1)
         var world = takeoverWorld()
-        let snap = EngineHarnessFiles().scan(world.harnessFolders)
+        let snap = EngineHarnessFiles(cwds: world.harnessCwds).scan(world.harnessFolders)
         world.harnessSnapshot = snap
         let g = apGivebackCheck(mark: mark, accepted: Set(controlAccept), world: world)
         var t = run["takeover"] as? [String: Any] ?? [:]
@@ -3224,9 +3256,14 @@ final class Engine {
         return apTakeoverGitBlock(gitWhy: g, drift: p.drift, complete: p.complete, scanWhy: p.why)
     }
     // 하네스 기준: 돌려받을 때 남긴 guard.json(사람이 받아들인 하네스), 없으면 출발 때 manifest.json. 둘 다 엔진 전용 폴더(모델·판정은 읽지도 쓰지도 못함)
-    func harnessGuardWhy() -> String? {
+    // sessionOpen: 이 단위의 모델 세션이 이미 열렸는가(아니면 이어받을 세션이 없어 글이 다른 길을 알린다)
+    func harnessGuardWhy(sessionOpen: Bool) -> String? {
         guard let m = readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
-        return apHarnessGuard(base: harnessGuardBase(), folders: folders, files: EngineHarnessFiles())
+        return apHarnessGuard(base: harnessGuardBase(), folders: folders, files: EngineHarnessFiles(cwds: m["cwds"] as? [String] ?? []), sessionOpen: sessionOpen)
+    }
+    // 단위 작업 폴더(출발 때 manifest 에 남긴 것, 없으면 고정 설정의 단위 cwd)
+    var harnessCwds: [String] {
+        (readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any])?["cwds"] as? [String] ?? defs.compactMap { $0["cwd"] as? String }
     }
     // 기준 지문: guard.json(돌려받을 때 쓴 것, 줄마다 mark) 또는 manifest.json(출발 때, 줄마다 sha256·size)
     func harnessGuardBase() -> [APHarnessMark]? {
@@ -3809,7 +3846,7 @@ final class Engine {
                 }
                 // 하네스 다시 재기(3.4.1, 규칙 apHarnessGuard): 출발 때(또는 돌려받을 때 사람이 받아들인) 하네스와 다르면 이 세션을 띄우지 않고 일시정지한다.
                 // 단위는 running·model 그대로 두어, 사람이 확인하고 재개하면 여기서 다시 본다
-                if let why = harnessGuardWhy() {
+                if let why = harnessGuardWhy(sessionOpen: u["session_started"] as? Bool == true && (u["session_id"] as? String).map(apSessionIDOK) == true) {
                     event("engine", why)
                     setState("paused", why)
                     releaseSlot()
@@ -3990,7 +4027,9 @@ final class Engine {
     }
 
     // 쓰기 범위 안의 하네스 자리: 각 범위의 맨 위와, 깊이 4 까지 CLAUDE.md·.claude·.git 이 있는 폴더(하위 저장소·submodule).
-    // `.claude/worktrees/` 안은 내려가지 않는다 — 그 안의 사본까지 막으면 git worktree 를 못 만든다(남는 위험은 설계.md 4장)
+    // `.claude/worktrees/` 안은 내려가지 않는다 — 그 안의 사본까지 막으면 git worktree 를 못 만든다(남는 위험은 설계.md 4장).
+    // 3.4.1: 모든 단위의 작업 폴더에서 저장소 뿌리까지의 폴더(규칙 apHarnessChainDirs)는 깊이와 상관없이, 아직 하네스가 없어도 넣는다
+    // (claude 는 작업 폴더와 그 위의 하네스를 읽는다)
     func harnessDeny(_ roots: [String]) -> [String] {
         let skip: Set<String> = [".git", ".claude", "node_modules", "build", ".gradle", "target", "dist", "out", ".idea"]
         var found: [String] = [], extra: [String] = []
@@ -4014,6 +4053,8 @@ final class Engine {
                 level = next; depth += 1
             }
         }
+        let folders = ((run["harness"] as? [String: Any])?["folders"] as? [String]) ?? []
+        for c in harnessChains(harnessCwds, folders: folders) where !found.contains(c.path) { found.append(c.path) }
         return found.flatMap { d in harnessEntries.map { d + "/" + $0 } } + extra
     }
 
@@ -5272,7 +5313,7 @@ func cmdStart(_ args: [String]) -> Never {
     let ep = privateRoot(dev: dev) + "/" + id
     mkdirPrivate(privateRoot(dev: dev)); mkdirPrivate(ep)
     let cwds = (fz["units"] as? [[String: Any]] ?? []).compactMap { $0["cwd"] as? String }
-    run["harness"] = harnessSnapshot(harnessFolders(cwds), to: ep + "/harness")
+    run["harness"] = harnessSnapshot(harnessFolders(cwds), cwds: cwds, to: ep + "/harness")
     run["set"] = setSummary(fz)
     let sha = sha256(frozenData)
     writeJSON(dir + "/queue.json", queue)
@@ -7862,7 +7903,13 @@ func cmdCritic(_ args: [String]) -> Never {
     var cunits: [APCriticUnit] = [], views: [String: APJudgeView] = [:], baseline: [String: APJudgeOutcome] = [:], targets: [String: [String]] = [:]
     var skipped: [String] = [], tree: String?, ns: [String: Int] = [:], titles: [String: String] = [:]
     let repos = Array(Set(orig.indices.compactMap { ws.repo($0 + 1) })).sorted()
-    func repoState() -> [String: Any] { Dictionary(uniqueKeysWithValues: repos.map { r in (r, ["porcelain": porcelain(r), "harness": scanHarness(harnessFolders([r])).base] as [String: Any]) }) }
+    let ocwds = orig.compactMap { $0["cwd"] as? String }
+    func repoState() -> [String: Any] {
+        Dictionary(uniqueKeysWithValues: repos.map { r in
+            let hf = harnessFolders([r])
+            return (r, ["porcelain": porcelain(r), "harness": scanHarness(hf, chains: harnessChains(ocwds, folders: hf)).base] as [String: Any])
+        })
+    }
     let before = repoState()
     for (i, d) in orig.enumerated() {
         let n = i + 1, uid = d["id"] as? String ?? "u\(n)"

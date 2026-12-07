@@ -102,6 +102,22 @@ public func apJudgeAncestorLocks(write: [String], denyWrite: [String]) -> [Strin
     return out.sorted()
 }
 
+// 하네스 이름 꼴(3.4.1): 판정은 하네스를 쓸 일이 없으므로, 깊이·프로필을 만들 때 있던 폴더와 상관없이 어디서든 .claude 자리(그 폴더 자체와 안 모두)와
+// CLAUDE.md·CLAUDE.local.md·.mcp.json 쓰기를 막는다. APFS 는 대소문자를 가리지 않으므로 글자마다 두 꼴로 맞춘다
+private func sbAnyCase(_ s: String) -> String {
+    s.map { ch -> String in
+        let l = String(ch).lowercased(), u = String(ch).uppercased()
+        if l != u { return "[" + u + l + "]" }
+        return ch == "." ? "\\." : String(ch)
+    }.joined()
+}
+public let apJudgeHarnessPatterns: [String] = [
+    "/" + sbAnyCase(".claude") + "(/|$)",
+    "/" + sbAnyCase("CLAUDE.md") + "$",
+    "/" + sbAnyCase("CLAUDE.local.md") + "$",
+    "/" + sbAnyCase(".mcp.json") + "$",
+]
+
 // 경로 하나를 그 경로 자체에만 맞는 Seatbelt 거르개로(조상 잠금): 글롭이 없으면 (literal "…"), 있으면 (regex #"^…$")
 public func apSBPLLiteral(_ path: String) -> String? {
     guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0 == "\"" || $0.value == 0x7f }) else { return nil }
@@ -170,6 +186,8 @@ public func apJudgeProfile(_ s: APJudgeSandbox) -> (text: String, skipped: [Stri
         return f
     }
     if let r = rule("deny file-write*", locks) { lines.append(";; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게"); lines.append(r) }
+    lines.append(";; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)")
+    lines.append(rule("deny file-write*", apJudgeHarnessPatterns.map { "(regex #\"" + $0 + "\")" })!)
     if let r = rule("allow file-write*", filters([s.evidence])) { lines.append(";; 이번 증거 폴더(뒤 규칙이 이긴다)"); lines.append(r) }
     if let r = rule("deny file-read*", filters(s.denyRead)) { lines.append(";; 읽기 금지(키체인·엔진 전용 자리·올릴 글 등)"); lines.append(r) }
     lines.append("(deny network*)")

@@ -66,18 +66,47 @@ public func apHarnessRebase(base: [APHarnessMark], mark: [String: String], now: 
     return out
 }
 
+// 단위 작업 폴더 사슬(3.4.1): claude 는 작업 폴더와 그 위 폴더들의 하네스(.claude·CLAUDE.md 등)를 읽으므로, 단위마다 작업 폴더에서 그 하네스 폴더
+// (저장소 뿌리)까지의 폴더들은 깊이 상한(엔진 훑기 4단)과 상관없이 하네스 지문과 쓰기 금지에 늘 넣는다. rel 은 하네스 폴더 안 상대 경로(뿌리는 "")
+public struct APHarnessChainDir: Equatable, Hashable, Sendable {
+    public let folder: String
+    public let rel: String
+    public var path: String { rel.isEmpty ? folder : folder + "/" + rel }
+    public init(folder: String, rel: String) { self.folder = folder; self.rel = rel }
+}
+public func apHarnessChainDirs(cwds: [String], folders: [String]) -> [APHarnessChainDir] {
+    func trim(_ p: String) -> String { var x = p; while x.count > 1, x.hasSuffix("/") { x.removeLast() }; return x }
+    let fs = folders.map(trim)
+    var out: [APHarnessChainDir] = [], seen = Set<APHarnessChainDir>()
+    for c in cwds.map(trim) {
+        // 그 작업 폴더를 품은 가장 깊은 하네스 폴더(밖이면 넣지 않는다 — 엔진은 그 작업 폴더 자체를 하네스 폴더로 둔다)
+        guard let f = fs.filter({ c == $0 || c.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else { continue }
+        let parts = c == f ? [] : c.dropFirst(f.count + 1).split(separator: "/").map(String.init)
+        for i in 0...parts.count {
+            let d = APHarnessChainDir(folder: f, rel: parts.prefix(i).joined(separator: "/"))
+            if seen.insert(d).inserted { out.append(d) }
+        }
+    }
+    return out
+}
+
 // 이어받기 표지의 하네스 열쇠(폴더가 여럿이면 끝 이름 + 경로)로 폴더를 가릴 수 없는가 — 그러면 돌려받을 때 기준을 바꾸지 않는다(닫힌 쪽)
 public func apHarnessMarkKeysAmbiguous(_ folders: [String]) -> Bool {
     Set(folders.map { ($0 as NSString).lastPathComponent }).count != folders.count
 }
 
-// 유스케이스: 모델 세션을 띄워도 되는가. 기준이 없으면(출발 때 지문이 없는 옛 실행) 보지 않는다. 바뀌었으면 일시정지 까닭 글
-public func apHarnessGuard(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles) -> String? {
+// 유스케이스: 모델 세션을 띄워도 되는가. 기준이 없으면(출발 때 지문이 없는 옛 실행) 보지 않는다. 바뀌었으면 일시정지 까닭 글.
+// sessionOpen: 이 단위의 모델 세션이 이미 열렸는가 — 새 단위 앞(세션 전)이면 이어받을 세션이 없어(규칙 apTakeoverBlock) 글이 재개부터 하는 길을 알린다
+public func apHarnessGuard(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles, sessionOpen: Bool = true) -> String? {
     guard let base, !folders.isEmpty else { return nil }
     let d = apHarnessDrift(base: base, now: files.scan(folders))
     guard !d.isEmpty else { return nil }
     let word = ["changed": "바뀜", "added": "새로 생김", "removed": "없어짐"]
     let shown = d.prefix(3).map { "\($0.path) \(word[$0.change] ?? $0.change)" }.joined(separator: ", ") + (d.count > 3 ? " 외 \(d.count - 3)곳" : "")
-    return "보안: 하네스가 출발 때와 달라(\(shown)) 다음 모델 세션을 띄우지 않고 일시정지했습니다. 출발 때 사본(엔진 전용 폴더의 harness)과 견줘 되돌린 뒤 재개하거나, "
-        + "바꾼 하네스로 이어 가려면 되돌린 뒤 터미널로 이어받아 그 안에서 다시 바꾸고, 돌려주기에서 하네스 바뀜을 그대로 둡니다(이어받은 동안 바꾼 것만 새 기준이 됩니다)."
+    let head = "보안: 하네스가 출발 때와 달라(\(shown)) 다음 모델 세션을 띄우지 않고 일시정지했습니다. 출발 때 사본(엔진 전용 폴더의 harness)과 견줘 되돌린 뒤 재개하거나, "
+    guard sessionOpen else {
+        return head + "바꾼 하네스로 이어 가려면 이 단위는 아직 모델 세션이 열리지 않아 지금은 터미널로 이어받을 수 없으니, 되돌린 뒤 재개하고 모델 세션이 열리면 "
+            + "터미널로 이어받아 그 안에서 다시 바꾸고 돌려주기에서 하네스 바뀜을 그대로 둡니다(이어받은 동안 바꾼 것만 새 기준이 됩니다). 이 실행을 멈추고 바꾼 하네스로 새로 출발해도 됩니다."
+    }
+    return head + "바꾼 하네스로 이어 가려면 되돌린 뒤 터미널로 이어받아 그 안에서 다시 바꾸고, 돌려주기에서 하네스 바뀜을 그대로 둡니다(이어받은 동안 바꾼 것만 새 기준이 됩니다)."
 }

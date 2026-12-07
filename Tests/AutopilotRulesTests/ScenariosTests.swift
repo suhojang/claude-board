@@ -300,6 +300,12 @@ private let interpreterRows: [InterpreterRow] = [
           (literal "/W/repo")
           (literal "/W/repo/.git")
           (literal "/W/repo/s"))
+        ;; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)
+        (deny file-write*
+          (regex #"/\\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Mm][Dd]$")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Ll][Oo][Cc][Aa][Ll]\\.[Mm][Dd]$")
+          (regex #"/\\.[Mm][Cc][Pp]\\.[Jj][Ss][Oo][Nn]$"))
         ;; 이번 증거 폴더(뒤 규칙이 이긴다)
         (allow file-write*
           (subpath "/Users/a/Library/Application Support/Claude Board Dev/autopilot/runs/r/units/1/evidence/check-0"))
@@ -371,10 +377,57 @@ private let interpreterRows: [InterpreterRow] = [
           (literal "/W/repo/.git")
           (literal "/W/repo/.git/worktrees")
           (regex #"^/W/repo/\\.git/worktrees/[^/]+$"))
+        ;; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)
+        (deny file-write*
+          (regex #"/\\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Mm][Dd]$")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Ll][Oo][Cc][Aa][Ll]\\.[Mm][Dd]$")
+          (regex #"/\\.[Mm][Cc][Pp]\\.[Jj][Ss][Oo][Nn]$"))
         ;; 이번 증거 폴더(뒤 규칙이 이긴다)
         (allow file-write*
           (subpath "/R/runs/r/units/1/evidence/check-0"))
         """))
+    }
+
+    // 3.4.1 판정 샌드박스 쓰기 범위 좁힘: 하네스 이름 꼴 막기를 정규식 그대로 견준다(Seatbelt 정규식과 같은 뜻의 NSRegularExpression)
+    static let harnessPatternRows: [(path: String, blocked: Bool, note: String)] = [
+        ("/W/repo/a/b/c/d/e/.claude", true, "깊이 5 의 없는 .claude 만들기·옮겨 넣기·링크 만들기"),
+        ("/W/repo/a/b/c/d/e/.claude/settings.json", true, "깊이 5 의 설정 파일"),
+        ("/W/repo/a/b/c/d/e/f/g/h/.claude/hooks/x.sh", true, "더 깊은 자리"),
+        ("/W/repo/src/.CLAUDE/settings.json", true, "대소문자(APFS 는 가리지 않음)"),
+        ("/W/repo/src/.Claude", true, "대소문자 섞임"),
+        ("/W/repo/a/b/c/d/e/CLAUDE.md", true, "지시 파일"),
+        ("/W/repo/a/b/c/d/e/claude.MD", true, "지시 파일 대소문자"),
+        ("/W/repo/a/b/c/d/e/CLAUDE.local.md", true, "개인 지시 파일"),
+        ("/W/repo/a/b/c/d/e/.mcp.json", true, "MCP 설정"),
+        ("/W/repo/a/b/c/d/e/.MCP.JSON", true, "MCP 설정 대소문자"),
+        ("/W/repo/src/main.swift", false, "보통 파일"),
+        ("/W/repo/src/.claudex/a", false, "이름이 .claude 로 시작할 뿐인 폴더"),
+        ("/W/repo/src/x.claude", false, "끝이 .claude 인 다른 이름"),
+        ("/W/repo/docs/CLAUDE.md.bak", false, "CLAUDE.md 로 시작할 뿐인 파일"),
+        ("/W/repo/docs/MYCLAUDE.md", false, "끝이 CLAUDE.md 인 다른 이름"),
+        ("/W/repo/a.mcp.json", false, "끝이 .mcp.json 인 다른 이름"),
+        ("/W/repo/.git/objects/ab/cdef", false, "커밋에 쓰는 자리"),
+    ]
+    @Test("하네스 이름 꼴 막기(3.4.1): 깊이·대소문자와 상관없이 하네스 자리만", arguments: harnessPatternRows)
+    func 하네스꼴(row: (path: String, blocked: Bool, note: String)) throws {
+        let hit = try apJudgeHarnessPatterns.contains { p in
+            let re = try NSRegularExpression(pattern: p)
+            return re.firstMatch(in: row.path, range: NSRange(row.path.startIndex..., in: row.path)) != nil
+        }
+        #expect(hit == row.blocked, "\(row.note): \(row.path)")
+    }
+
+    @Test("하네스 이름 꼴 막기는 조상 잠금 뒤·증거 폴더 열기 앞(증거 폴더 안은 열린다)")
+    func 하네스꼴차례() {
+        let s = APJudgeSandbox(write: ["/W/repo"], denyWrite: ["/W/repo/.git/hooks"], evidence: "/R/e", denyRead: [], socketDirs: [])
+        let text = apJudgeProfile(s).text
+        let locks = text.range(of: ";; 막은 곳을 품은 폴더")!.lowerBound, pat = text.range(of: ";; 하네스 자리는 깊이와 상관없이")!.lowerBound
+        let ev = text.range(of: ";; 이번 증거 폴더")!.lowerBound
+        #expect(locks < pat && pat < ev)
+        // 막을 곳이 없어도(쓰기 금지 비어 있음) 꼴 막기는 늘 들어간다
+        let bare = apJudgeProfile(APJudgeSandbox(write: ["/W/repo"], denyWrite: [], evidence: "/R/e", denyRead: [], socketDirs: [])).text
+        #expect(bare.contains(";; 하네스 자리는 깊이와 상관없이") && bare.contains("(regex #\"/\\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)\")"))
     }
 
     @Test("막은 곳을 품은 폴더 잠금(3.4.1): 쓰기 범위 안 조상만·뿌리 포함·없는 자리 포함·글롭은 정확히 그 조각")
