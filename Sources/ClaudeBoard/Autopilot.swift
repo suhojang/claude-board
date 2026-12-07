@@ -392,7 +392,16 @@ enum APScreen: Equatable {
 
 struct APSent: Equatable { let action: String; let ts: Double }
 // 엔진 다시 띄우기 결과(엔진 revive 의 JSON) — 까닭과 고칠 길(거절일 때)
-struct APReviveNote: Equatable { let ok: Bool; let why: String; let fix: String? }
+struct APReviveNote: Equatable { let ok: Bool; let why: String; let fix: String?; var manual = false }   // manual: 보드에서 더 할 수 없는 거절(규칙 APRevive.manual)
+
+// 엔진이 살아 있는가(2차 최종 검토 revive ②) — kill(pid, 0) 만으로는 엔진이 죽은 뒤 같은 pid 를 받은 다른 프로세스에 속는다(엔진 꺼짐을 놓침).
+// 엔진 EngineClaimProbe 처럼 그 pid 의 실행 파일이 이 실행의 고정 사본(<실행 폴더>/pinned/claude-autopilot, 실제 경로)인지 본다. 다른 사용자 프로세스(EPERM)는 아님
+func apEngineAlive(_ pid: Int32, dir: String) -> Bool {
+    guard pid > 1, kill(pid, 0) == 0 else { return false }
+    var buf = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
+    return String(cString: buf) == apCanonical(dir + "/pinned/claude-autopilot")
+}
 // 엔진이 꺼진 동안 잠그는 단추(일시정지·재개·방향 알려 주기·멈추고 다시 출발·직접 하기·돌려주기)의 까닭
 let apEngineOffWhy = "엔진이 꺼져 있어 받을 엔진이 없습니다. 먼저 내 차례 띠의 엔진 다시 띄우기를 누릅니다."
 
@@ -496,7 +505,7 @@ struct APLogGroup: Identifiable {
                 }
             }
             guard var r = run else { continue }
-            r.alive = r.pid > 0 && (kill(r.pid, 0) == 0 || errno == EPERM)
+            r.alive = apEngineAlive(r.pid, dir: dir)
             if r.active { live.append(r) }
             // 끝난 실행 줄은 저장소가 아직 있는 것만(장난감·지운 저장소의 옛 실행은 그리지 않는다) — 파일 있는지만 본다.
             // 커밋 0개로 끝난 실행(오류·중단 포함)도 버리지 않은 가지가 남았으면 "정리 기다림"으로(2차 최종 검토 G3)
@@ -702,7 +711,7 @@ struct APLogGroup: Identifiable {
             let o = (try? JSONSerialization.jsonObject(with: Data(x.out.utf8))) as? [String: Any]
             let note = APReviveNote(ok: o?["ok"] as? Bool == true,
                                     why: o?["why"] as? String ?? (x.out.isEmpty ? "엔진을 부르지 못했습니다." : String(x.out.prefix(300))),
-                                    fix: o?["fix"] as? String)
+                                    fix: o?["fix"] as? String, manual: o?["manual"] as? Bool == true)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let s = AutopilotStore.shared
@@ -2047,7 +2056,11 @@ struct APRunningScreen: View {
     @ViewBuilder private func band(_ run: APRun, compact: Bool) -> some View {
         if let t = apMyTurn(run) {
             let can = run.active && ap.sent[run.id] == nil && !run.engineOff   // 엔진이 꺼졌으면 받을 엔진이 없어 재개·돌려주기도 잠근다
-            APTurnBand(title: t.title, why: t.why) {
+            // 엔진을 보드에서 다시 띄울 수 없다고 거절됐으면(plist·고정 사본·고정 설정) "⋯ 에서 중단합니다" 안내는 맞지 않는다 — 중단도 엔진이 받아 정리하므로(revive ⑤)
+            let why = t.kind == .engineOff && ap.reviveNote[run.id]?.manual == true
+                ? "엔진 프로세스(pid \(run.pid))가 돌지 않고, 이 실행의 엔진을 보드에서 다시 띄울 수 없습니다. 중단도 엔진이 받아 정리하므로 보드에서는 끝낼 수 없고, 이 실행이 도는 상태로 남아 같은 경로의 새 출발을 막습니다. 아래 까닭을 보고 사람이 확인합니다."
+                : t.why
+            APTurnBand(title: t.title, why: why) {
                 if t.kind == .engineOff { reviveContent(run) }
                 if run.state == apTakenOverState, run.takeover != nil {
                     takeoverContent(run, can: can, compact: compact)

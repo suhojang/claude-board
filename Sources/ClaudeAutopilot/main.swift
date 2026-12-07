@@ -2569,7 +2569,8 @@ final class Engine {
         if abnormal {
             let recent = ((try? String(contentsOfFile: dir + "/starts.log", encoding: .utf8)) ?? "").split(separator: "\n").filter {
                 let f = $0.split(separator: "\t")
-                return f.count > 2 && f[2] == "abnormal" && (Double(f[0]) ?? 0) >= t - 600
+                // 시계가 뒤로 가 생긴 앞날 줄은 세지 않는다(2차 최종 검토 revive ④)
+                return f.count > 2 && f[2] == "abnormal" && (Double(f[0]) ?? 0) >= t - 600 && (Double(f[0]) ?? .infinity) <= t + 1
             }.count
             let n = num(run["unit"]).map(Int.init)
             if let n, n >= 1, n <= total { killLeftovers(n) }
@@ -2580,6 +2581,8 @@ final class Engine {
                 standDown(why)
             }
             if recent >= 3 {
+                // 꺼진 동안 남은 중단 요청이 있으면 오류가 아니라 중단으로 끝낸다(2차 최종 검토 revive ④: 엔진이 꺼진 실행의 중단은 요청을 남기고 다시 띄운다)
+                if readControl() == "stop" { stopRun() }
                 event("engine", "엔진 오류로 멈춥니다: 10분 안에 세 번 비정상으로 다시 떴습니다.")
                 if let n, n >= 1, n <= total, queue[n - 1]["status"] as? String == "running" {
                     endUnit(n, "stopped", "엔진 오류로 멈췄습니다.")
@@ -5295,8 +5298,15 @@ func cmdRun(_ args: [String]) -> Never {
         gotTerm = 1
     }
     // 한 실행 폴더에 엔진 하나 — 손으로 띄운 것과 launchd 가 띄운 것이 겹치지 않게
+    // 잠금은 잠깐 다시 해 본다(2차 최종 검토 revive ①): revive 의 엔진 확인(engineHolds·waitEngine)이 잠금을 잠깐(1ms 안) 잡아 보는 순간과 겹치면
+    // 막 뜬 엔진이 exit(0) 하고, KeepAlive(SuccessfulExit false)라 launchd 가 다시 띄우지 않아 서비스만 실린 채 남았다. 진짜 다른 엔진은 2초 뒤에도 쥐고 있다
     let lock = open(dir + "/.engine.lock", O_RDWR | O_CREAT, 0o644)
-    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { elog("이미 이 실행 폴더의 엔진이 돌고 있습니다"); exit(0) }
+    var locked = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0
+    for _ in 0..<20 where lock >= 0 && !locked {
+        usleep(100_000)
+        locked = flock(lock, LOCK_EX | LOCK_NB) == 0
+    }
+    guard locked else { elog("이미 이 실행 폴더의 엔진이 돌고 있습니다"); exit(0) }
     let e = Engine(dir)
     guard e.load() else {
         elog("run.json·queue.json 을 읽지 못했습니다")
@@ -5333,11 +5343,12 @@ func cmdRevive(_ args: [String]) -> Never {
     let dir = runDir(args.first { !$0.hasPrefix("--") })
     let x = apRevive(dir: dir, flagDev: args.contains("--dev"), roots: (canonical(autopilotRoot(dev: false)), canonical(autopilotRoot(dev: true))),
                      home: home, world: EngineReviveWorld(dev: args.contains("--dev")))
-    print(jsonText(["ok": x.ok, "outcome": x.outcome.rawValue, "why": x.why, "fix": x.fix.map { $0 as Any } ?? NSNull()]))
+    print(jsonText(["ok": x.ok, "outcome": x.outcome.rawValue, "why": x.why, "fix": x.fix.map { $0 as Any } ?? NSNull(), "manual": x.manual]))
     exit(x.ok ? 0 : 1)
 }
 
 // 엔진 다시 띄우기의 진짜 어댑터(규칙 포트 APReviveWorld) — 파일은 바로 가기를 따라가지 않고, plist 는 이 사용자의 보통 파일만 읽는다
+// revive ①(2차 최종 검토): 엔진 확인은 잠금을 1ms 안에 놓고, 막 뜬 엔진은 잠금을 2초까지 다시 해 본다(cmdRun) — 둘이 겹쳐도 엔진이 그냥 끝나지 않는다
 struct EngineReviveWorld: APReviveWorld {
     let dev: Bool
     func runFile(_ dir: String) -> [String: Any]? {

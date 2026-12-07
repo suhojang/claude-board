@@ -116,6 +116,24 @@ private let reviveRows: [ReviveRow] = [
           outcome: .refused, has: "같은 경로에서 다른 자율주행이 돌고 있어(zz-ap-b, ~/w/toy)", booted: false),
     .init(note: "G1: 남은 자리만 있으면(치울 수 있는 자리) 그대로 올림 — 다시 뜬 엔진이 자리를 다시 잡는다", dir: devDir, flagDev: true,
           setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .ok(cleared: ["zz-ap-dead"]) }, outcome: .revived, has: "다시 띄웠습니다", booted: true),
+    // 2차 최종 검토 revive ⑥: 빠진 반례
+    .init(note: "⑥ Program 칸을 더한 plist(launchd 는 ProgramArguments[0] 보다 Program 을 먼저 씀)", dir: devDir, flagDev: true,
+          setup: { var j = goodJob(devDir); j["Program"] = "/tmp/evil"; $0.f.plist = .found(j) }, outcome: .refused, has: "Program 칸", booted: false),
+    .init(note: "⑥ plist 안 Label 만 다름(파일 이름은 이 실행 것)", dir: devDir, flagDev: true,
+          setup: { var j = goodJob(devDir); j["Label"] = "com.claude.board.dev.autopilot.other"; $0.f.plist = .found(j) }, outcome: .refused, has: "Label 칸", booted: false),
+    .init(note: "⑥ 출발 때 꼴의 칸이 빠진 plist(기록 자리)", dir: devDir, flagDev: true,
+          setup: { var j = goodJob(devDir); j["StandardOutPath"] = nil; $0.f.plist = .found(j) }, outcome: .refused, has: "StandardOutPath 칸", booted: false),
+    .init(note: "⑥ 실행 인자 수가 다름(끝에 인자를 더함)", dir: devDir, flagDev: true,
+          setup: { var j = goodJob(devDir); j["ProgramArguments"] = [devDir + "/pinned/claude-autopilot", "run", devDir, sha, "--x"]; $0.f.plist = .found(j) },
+          outcome: .refused, has: "실행 인자 수", booted: false),
+    .init(note: "⑥ 실행 id 꼴이 아님(뿌리 아래여도)", dir: roots.dev + "/runs/zz;ap", flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(roots.dev + "/runs/zz;ap")) }, outcome: .refused, has: "뿌리의 실행 폴더가 아닙니다", booted: false),
+    .init(note: "⑥ 손으로 띄운 엔진(잠금은 쥐었고 LaunchAgent 는 실리지 않음) → 이미 돎, 올리지 않음", dir: devDir, flagDev: true,
+          setup: { $0.f.holds = true; $0.f.loaded = false; $0.f.plist = .found(goodJob(devDir)) }, outcome: .running, has: "이미 돌고", booted: false),
+    .init(note: "③ 출발하는 중(starting — 출발 명령이 LaunchAgent 를 올리는 사이)은 올리지 않음", dir: devDir, flagDev: true,
+          setup: { $0.f.run = runJSON(devDir, state: "starting"); $0.f.plist = .found(goodJob(devDir)) }, outcome: .refused, has: "출발하는 중", booted: false),
+    .init(note: "③ 엔진이 한 번도 뜨지 않은 실행(engine_pid 없음)은 올리지 않음", dir: devDir, flagDev: true,
+          setup: { var r = runJSON(devDir); r["engine_pid"] = nil; $0.f.run = r; $0.f.plist = .found(goodJob(devDir)) }, outcome: .refused, has: "엔진 pid 기록 없음", booted: false),
     .init(note: "bootstrap 실패는 까닭과 함께 거절", dir: devDir, flagDev: true,
           setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.boot = (5, "Bootstrap failed: 5: Input/output error\n") }, outcome: .refused, has: "코드 5: Bootstrap failed", booted: true),
 ]
@@ -132,9 +150,10 @@ private let reviveRows: [ReviveRow] = [
         #expect(!f.booted.isEmpty == r.booted)
         if r.booted { #expect(f.booted == [apLaunchPlist(label: apLaunchLabel(id: id, dev: r.flagDev), home: home)]) }
         // 보드에서 더 할 수 없는 거절(plist·고정 사본·고정 설정이 없거나 다름)은 손으로 plist 를 고치지 말라는 고칠 길
-        let manual = ["이 실행 것", "고정", "LaunchAgent 파일", "바로 가기", "프로그램", "EnvironmentVariables", "KeepAlive"].contains(where: r.has.hasPrefix)
-            || r.note == "실행 폴더 인자가 다름"
+        let manual = ["이 실행 것", "고정", "LaunchAgent 파일", "바로 가기", "프로그램", "EnvironmentVariables", "KeepAlive", "Program", "Label", "StandardOutPath", "실행 인자 수"]
+            .contains(where: r.has.hasPrefix) || r.note == "실행 폴더 인자가 다름"
         #expect((x.fix?.contains("손으로") == true) == manual)
+        #expect(x.manual == manual)   // 보드가 "⋯ 에서 중단" 안내를 바꾸는 표지(revive ⑤)
         #expect(!x.why.contains("—") && !(x.fix ?? "").contains("—"))   // 화면 글자에 긴 줄표를 쓰지 않는다
     }
 

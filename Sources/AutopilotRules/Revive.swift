@@ -74,6 +74,8 @@ public struct APRevive: Equatable, Sendable {
     public let why: String          // 사람이 읽는 한 줄
     public let fix: String?         // 고칠 길(거절일 때)
     public var ok: Bool { outcome != .refused }
+    // 보드에서 더 할 수 없는 거절(plist·고정 사본·고정 설정이 없거나 다름) — 보드의 중단도 엔진이 받아 정리하므로 이때는 보드에서 끝낼 수 없다(2차 최종 검토 revive ⑤)
+    public var manual: Bool { fix == apReviveManual }
     public init(_ outcome: APReviveOutcome, _ why: String, fix: String? = nil) { self.outcome = outcome; self.why = why; self.fix = fix }
 }
 
@@ -89,6 +91,14 @@ public func apRevive(dir: String, flagDev: Bool, roots: (installed: String, dev:
     let state = run["state"] as? String ?? ""
     if state.isEmpty { return APRevive(.refused, "아직 출발하지 않은 실행입니다.") }
     if apRunEnded(state) { return APRevive(.refused, "이미 끝난 실행입니다(\(state)). 다시 띄우지 않습니다.") }
+    // 출발 명령이 LaunchAgent 를 쓰고 올리는 사이(starting)이거나 엔진이 한 번도 뜨지 않은 실행(engine_pid 없음)은 올리지 않는다(2차 최종 검토 revive ③) —
+    // 출발 명령이 bootstrap 에 실패하면 run.json 을 error 로 두는데, 그 사이에 올리면 엔진이 떠 버린다
+    if state == "starting" {
+        return APRevive(.refused, "출발하는 중인 실행입니다(출발 명령이 LaunchAgent 를 올리는 중). 다시 띄우지 않습니다.", fix: "1분이 지나도 출발하지 않으면 실행 폴더의 engine.log 를 봅니다.")
+    }
+    guard ((run["engine_pid"] as? NSNumber)?.intValue ?? 0) > 0 else {
+        return APRevive(.refused, "엔진이 한 번도 뜨지 않은 실행입니다(엔진 pid 기록 없음). 다시 띄우지 않습니다.", fix: "실행 폴더의 engine.log 를 봅니다. 출발이 끝나지 않았으면 새로 출발합니다.")
+    }
     let dev = run["dev"] as? Bool ?? false
     if dev != flagDev {
         return APRevive(.refused, dev ? "시험 빌드(--dev)로 출발한 실행입니다. 설치판에서는 다시 띄우지 않습니다." : "설치판으로 출발한 실행입니다. 시험 빌드(--dev)에서는 다시 띄우지 않습니다.",
