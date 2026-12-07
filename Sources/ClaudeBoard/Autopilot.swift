@@ -1680,6 +1680,8 @@ struct APEndedLine: View, Equatable {
                         Text(apRunTitle(run)).boardFont(APType.body, weight: .semibold).lineLimit(1).truncationMode(.tail)
                         APSegBar(statuses: run.units.map(\.status), height: 4).frame(width: 30)
                         Spacer(minLength: 4)
+                        // 오류로 멈춘 실행은 미니에서도 표시(디버거 3 고침) — 자리가 좁아 짧은 글, 까닭은 도움말
+                        if run.state == "error" { APChip(text: "오류", color: sc.1, strong: true) }
                         APGoPill(title: "결과 리뷰", color: APColor.wait, hover: hover)
                     }
                 } else {
@@ -1708,7 +1710,8 @@ struct APEndedLine: View, Equatable {
         }
         .buttonStyle(.plain)
         .clickable($hover)
-        .hint("\(apRunTitle(run)) 실행(\(run.name))이 끝났습니다. \(scoreFull). 눌러서 결과 리뷰(바뀐 줄을 보고 합치기)")
+        .hint("\(apRunTitle(run)) 실행(\(run.name))이 끝났습니다. \(scoreFull)."
+              + (run.state == "error" && !run.reason.isEmpty ? " 오류로 멈춤: " + apRunWords(run, apPlain(run.reason)) : "") + " 눌러서 결과 리뷰(바뀐 줄을 보고 합치기)")
         .accessibilityIdentifier("ap-ended-\(run.id)")
     }
 }
@@ -2996,7 +2999,9 @@ struct APHistoryScreen: View {
             HStack(spacing: 6) {
                 Text(r.title.isEmpty ? "\(apDate(r.started)) · \(r.total)개 중 \(r.done)개 성공" : r.title).boardFont(APType.body).monospacedDigit().lineLimit(1)
                 Spacer(minLength: 0)
-                if let m = r.mergeLabel { APChip(text: m.0, color: m.1, strong: true) } else if let s = r.stateLabel { APChip(text: s.0, color: s.1, strong: true) }
+                // 오류 칩은 합치기 꼬리표보다 먼저(디버거 3 고침 — 전에는 합치기 꼬리표가 있으면 상태 칩을 뺐다). 자리가 좁아 짧은 글
+                if r.state == "error", let s = r.stateLabel { APChip(text: "오류", color: s.1, strong: true) }
+                if let m = r.mergeLabel { APChip(text: m.0, color: m.1, strong: true) } else if r.state != "error", let s = r.stateLabel { APChip(text: s.0, color: s.1, strong: true) }
             }
             .padding(.horizontal, 6).frame(height: miniRowHeight - 2)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.04)))
@@ -8663,6 +8668,7 @@ struct APMergeSheet: View {
                 if r.purged != nil { APChip(text: "원문 지움") }
                 Spacer(minLength: 0)
             }
+            endReason(d)
             WrapRow(spacing: 6) {
                 Text(([r.title.isEmpty ? nil : r.projectName, when] as [String?]).compactMap { $0 }.joined(separator: " · "))
                     .boardFont(APType.note).monospacedDigit().foregroundStyle(.secondary).fixedSize()
@@ -8678,6 +8684,21 @@ struct APMergeSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ap-merge-summary")
+    }
+
+    // 오류·중단으로 끝난 실행의 까닭 한 줄(엔진 run.json reason, 디버거 3 고침) — 실행 폴더가 있으면 run.json, 없으면 기록 저장소 값.
+    // 화면 낱말은 apScreenWords 로 바꾸되 엔진이 끼운 할 일 제목·저장소 이름은 그대로(keep)
+    @ViewBuilder private func endReason(_ d: APPastDetail) -> some View {
+        let run = m.v?.run
+        let state = run?.state ?? d.run.state, reason = run?.reason ?? d.run.reason
+        if state == "error" || state == "stopped", !reason.isEmpty {
+            let text = run.map { apRunWords($0, apPlain(reason)) } ?? apScreenWords(apPlain(reason), keep: d.units.map(\.title))
+            Label { Text(text) } icon: { Image(systemName: state == "error" ? "exclamationmark.triangle.fill" : "stop.circle") }
+                .boardFont(APType.body, weight: .semibold).foregroundStyle(state == "error" ? APColor.fail : Color.secondary)
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                .hint(state == "error" ? "엔진이 오류로 멈춘 까닭(엔진이 적은 글)" : "멈춘 까닭(엔진이 적은 글)")
+                .accessibilityIdentifier("ap-merge-reason")
+        }
     }
 
     // 보드가 git 을 돌리지 않은 저장소·찾지 못한 저장소 — 합치기가 잠기는 까닭이라 접지 않는다
