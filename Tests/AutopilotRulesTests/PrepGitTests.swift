@@ -279,6 +279,29 @@ private let rows: [PrepGitRow] = [
                         "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.allow", "GIT_CONFIG_VALUE_0": "never"])
     }
 
+    // 2차 최종 검토 B1 의 보안 검토 고침: 결과 리뷰가 작업 폴더에서 git status 를 돌리는 env — 확인을 지난 저장소 뿌리에서만, 아니면 nil(돌리지 않고 모름)
+    @Test("결과 리뷰의 작업 폴더 status 는 확인을 지난 저장소 뿌리에서만 박아 돌린다(고정 없음은 모름)")
+    func 상태박기() {
+        let f = FakeGitFS()
+        f.repo("/h/w/a"); f.put("/h/.claude-board/worktrees/r1/a/.git", "gitdir: /h/w/a/.git/worktrees/a\n")
+        f.put("/h/w/a/.git/worktrees/a/gitdir", "/h/.claude-board/worktrees/r1/a/.git\n"); f.put("/h/w/a/.git/worktrees/a/commondir", "../..\n"); f.put("/h/w/a/.git/worktrees/a/HEAD")
+        f.mkdir("/h/w/a/src"); f.repo("/h/w/nest"); f.repo("/h/w/nest/app"); f.mkdir("/h/w/plain")
+        func pin(_ p: String, work: String? = nil) -> [String]? { apStatusPin(real: p, check: apPrepGitCheck(p, world: f, home: "/h"), workGitDir: work) }
+        let wt = "/h/.claude-board/worktrees/r1/a"
+        // 이 실행의 따로 작업 트리: 기록된 작업 트리 git 폴더와 같으면 그 자리로 박는다(늦은 받기 끔·전송 막기 함께)
+        #expect(pin(wt, work: "/h/w/a/.git/worktrees/a") == ["GIT_DIR=/h/w/a/.git/worktrees/a", "GIT_COMMON_DIR=/h/w/a/.git", "GIT_WORK_TREE=" + wt] + apPrepGitReadEnv)
+        // 기록과 다른 git 폴더를 가리키면(바꿔치기) 돌리지 않음
+        #expect(pin(wt, work: "/h/w/a/.git/worktrees/other") == nil)
+        // 사람 저장소 뿌리(가지가 걸린 원래 폴더)는 확인을 지나면 그 자리로
+        #expect(pin("/h/w/a") == ["GIT_DIR=/h/w/a/.git", "GIT_COMMON_DIR=/h/w/a/.git", "GIT_WORK_TREE=/h/w/a"] + apPrepGitReadEnv)
+        // 확인에 걸린 폴더(다른 저장소 작업 트리 안의 중첩 git)·저장소가 아닌 폴더·저장소 뿌리가 아닌 하위 폴더는 nil
+        #expect(pin("/h/w/nest/app") == nil)
+        #expect(pin("/h/w/plain") == nil)
+        #expect(pin("/h/w/a/src") == nil)
+        // 확인 값이 막힘이면 뿌리가 같아도 nil
+        #expect(apStatusPin(real: "/h/w/a", check: APPrepGit(top: "/h/w/a", gitDir: "/h/w/a/.git", commonDir: "/h/w/a/.git", block: "x"), workGitDir: nil) == nil)
+    }
+
     @Test("막을 때 줄 글")
     func 글() {
         #expect(apPrepGitBlockText(top: "/h/w/nest/app", why: "다른 저장소(~/w/nest)의 작업 트리 안에 든 git 자리라", home: "/h")

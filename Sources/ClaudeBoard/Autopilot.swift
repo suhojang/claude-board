@@ -8505,24 +8505,43 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             }
             // 합칠 쪽마다 지금 git 으로 센 값(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 비었어도 끝난 뒤의 커밋이나 작업 폴더의 변경이 있으면
             // 비지 않았다. 커밋은 rev-list 가 실패하거나 가지가 없으면 모름(nil — span 처럼 0 으로 보지 않는다). 작업 폴더는 버리기가 지우는 자리(이 실행의
-            // 따로 작업 트리)와 그 가지가 걸린 폴더의 status(추적하지 않는 파일 포함). 이 실행의 작업 트리는 기록된 git dir 로 박아 돌린다(wtPin, finding 5)
-            var status: [String: Int] = [:]   // 폴더 → 0 깨끗 · 1 변경 있음 · -1 모름
-            func dirty(_ folders: Set<String>) -> Bool? {
+            // 따로 작업 트리)와 그 가지가 걸린 폴더의 status(추적하지 않는 파일 포함).
+            // 보안 검토 고침(같은 날): 모델이 쓸 수 있던 작업 폴더에서 박지 않은 채 status 를 돌리면 그 자리 설정(core.fsmonitor·filter)이 보드 권한으로 돈다.
+            // 그래서 이 읽기(status·rev-list)는 출발 준비와 같은 git 자리 확인(규칙 apPrepGitCheck, 진짜 어댑터 APBoardPrepGit)을 지난 저장소 뿌리에서만,
+            // 확인이 준 env(GIT_DIR·GIT_COMMON_DIR·GIT_WORK_TREE·늦은 받기 끔·전송 막기, 물려받은 GIT_* 뺌 — apPrepGitEnv)로 돌린다(규칙 apStatusPin).
+            // 이 실행의 따로 작업 트리는 그 git 폴더가 실행 기록(work_git_dir)과 같아야 한다. 경로는 모두 실제 경로로 푼 뒤 견준다.
+            // 고정이 없거나 확인에 걸린 폴더는 git 을 돌리지 않고 모름(nil) — 합칠 것 없음은 모르면 옛 꼴(합치기 단추, 보조 버리기)
+            var pinOf: [String: [String]] = [:]   // 실제 경로 → 박는 env(빈 배열이면 확인에 걸림·고정 없음)
+            let recWork = Dictionary(gitRec.compactMap { r, rec in rec.workGitDir.map { (r, apCanonical($0)) } }, uniquingKeysWith: { a, _ in a })
+            let treeRepo = Dictionary(runWorktree.map { (apCanonical($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })   // 실제 경로 → 저장소
+            func checkedPin(_ folder: String) -> [String]? {
+                let f = apCanonical(folder)
+                if pinOf[f] == nil {
+                    let work = treeRepo[f].flatMap { recWork[$0] }
+                    pinOf[f] = apStatusPin(real: f, check: apPrepGit(f, records: gitRec), workGitDir: work) ?? []
+                }
+                return pinOf[f]!.isEmpty ? nil : pinOf[f]
+            }
+            var status: [String: Int] = [:]   // 실제 경로 → 0 깨끗 · 1 변경 있음 · -1 모름(확인에 걸림·고정 없음·status 실패)
+            func dirty(_ folders: [String]) -> Bool? {
                 var any = false
-                for f in folders.sorted() where FileManager.default.fileExists(atPath: f) {
+                for f in Set(folders.map(apCanonical)).sorted() where FileManager.default.fileExists(atPath: f) {
                     if status[f] == nil {
-                        status[f] = apGit(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], f, env: wtPin[f] ?? []).map { $0.isEmpty ? 0 : 1 } ?? -1
+                        status[f] = checkedPin(f).flatMap { pin in
+                            apGit(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], f, env: pin).map { $0.isEmpty ? 0 : 1 }
+                        } ?? -1
                     }
                     if status[f] == -1 { return nil }
                     if status[f] == 1 { any = true }
                 }
                 return any
             }
+            // 커밋 세기도 확인을 지난 저장소 뿌리의 env 로(ref·객체만 읽지만 늦은 받기·전송을 막는다). 확인에 걸리면 모름
             func count(_ r: String, _ from: String, _ ref: String) -> Int? {
-                guard have[r]?.contains(ref) == true else { return nil }
-                return apGit(["rev-list", "--count", "\(from)..refs/heads/\(ref)"], r, env: gitPin(r)).flatMap { Int($0) }
+                guard have[r]?.contains(ref) == true, let pin = checkedPin(r) else { return nil }
+                return apGit(["rev-list", "--count", from + "..refs/heads/" + ref], r, env: pin).flatMap { Int($0) }
             }
-            func runTrees(_ repos: Set<String>) -> Set<String> { Set(runWorktree.filter { repos.contains($0.value) }.map(\.key)) }
+            func runTrees(_ repos: Set<String>) -> [String] { runWorktree.filter { repos.contains($0.value) }.map(\.key) }
             var live: [String: APSourceLive] = [:]
             if m.sources.contains("autopilot"), !m.run.work.isEmpty {
                 var c: Int? = 0
@@ -8530,7 +8549,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                     guard let b = m.baseHeads[r], let n = count(r, b, m.run.work) else { c = nil; break }
                     c = c.map { $0 + n }
                 }
-                live["autopilot"] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(m.repos)).union(m.repos.compactMap { wts[$0]?[m.run.work] })))
+                live["autopilot"] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(m.repos)) + m.repos.compactMap { wts[$0]?[m.run.work] }))
             }
             for s in m.stories where m.sources.contains("story:" + s.key) {
                 var c: Int? = 0
@@ -8540,11 +8559,10 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                 }
                 // 합치지 못한 작업 가지(판정을 통과했지만 스토리 가지에 들이지 못함·실패한 작업)의 스토리 가지에 없는 커밋 — 스토리 버리기가 함께 지운다
                 for t in s.tasks where c != nil && !t.branch.isEmpty && t.merge != "merged" && have[t.repo]?.contains(t.branch) == true {
-                    guard let sb = s.storyBranch(t.repo), have[t.repo]?.contains(sb) == true,
-                          let n = apGit(["rev-list", "--count", "refs/heads/\(sb)..refs/heads/\(t.branch)"], t.repo, env: gitPin(t.repo)).flatMap({ Int($0) }) else { c = nil; break }
+                    guard let sb = s.storyBranch(t.repo), have[t.repo]?.contains(sb) == true, let n = count(t.repo, "refs/heads/" + sb, t.branch) else { c = nil; break }
                     c = c.map { $0 + n }
                 }
-                live["story:" + s.key] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(s.made.map(\.repo))).union(s.pairs.compactMap { wts[$0.repo]?[$0.branch] })))
+                live["story:" + s.key] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(s.made.map(\.repo))) + s.pairs.compactMap { wts[$0.repo]?[$0.branch] }))
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
