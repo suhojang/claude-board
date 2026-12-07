@@ -656,7 +656,7 @@ struct APLogGroup: Identifiable {
     // 이어받을 수 없는 까닭(단추 잠금) — 엔진과 같은 규칙 apTakeoverBlock
     func takeoverBlock(_ run: APRun) -> String? {
         let u = run.units.first { $0.status == "running" }
-        return apTakeoverBlock(state: run.state, unitStatus: u?.status, phase: u?.phase, session: u?.session, sessionStarted: u?.sessionStarted ?? false).map(apScreenWords)
+        return apTakeoverBlock(state: run.state, unitStatus: u?.status, phase: u?.phase, session: u?.session, sessionStarted: u?.sessionStarted ?? false).map { apScreenWords($0) }
     }
     func takeover(_ run: APRun) {
         takeoverError[run.id] = nil
@@ -1286,7 +1286,7 @@ func apMyTurn(_ r: APRun) -> APMyTurn? {
                         why: "보드 탭의 claude 를 끝낸 뒤 돌려주면 자율주행이 이 할 일을 이어서 확인합니다.", line: "터미널에서 직접 하는 중 · 끝나면 돌려주세요")
     }
     if r.state == "error" {
-        return APMyTurn(kind: .error, title: "오류로 멈췄습니다", why: apScreenWords(apPlain(r.reason)), line: "오류로 멈췄습니다")
+        return APMyTurn(kind: .error, title: "오류로 멈췄습니다", why: apRunWords(r, apPlain(r.reason)), line: "오류로 멈췄습니다")
     }
     if r.state == "paused" {
         if r.takeover?.blocked != nil {
@@ -1462,7 +1462,7 @@ struct APRunLine: View, Equatable {
             s.append("이번 할 일 \(minutes)분 · 할 일 한도 \(Int(caps.minutes))분 · 비용 \(apUSD(u.cost)) / \(String(format: "%g", caps.usd)) USD")
         }
         s.append("실행 합계 \(apUSD(run.totalCost)) USD")
-        if apRestText(run) != nil, !run.reason.isEmpty { s.append(apScreenWords(run.reason)) }
+        if apRestText(run) != nil, !run.reason.isEmpty { s.append(apRunWords(run, run.reason)) }
         return s.joined(separator: " · ")
     }
 
@@ -1921,7 +1921,7 @@ struct APRunningScreen: View {
                     takeoverContent(run, can: can, compact: compact)
                 } else if run.state == "paused" {
                     if let b = run.takeover?.blocked {
-                        apNote("직접 하기를 하지 않았습니다(일시정지로 둠): " + apScreenWords(apPlain(b)), APColor.fail).accessibilityIdentifier("ap-takeover-blocked")
+                        apNote("직접 하기를 하지 않았습니다(일시정지로 둠): " + apRunWords(run, apPlain(b)), APColor.fail).accessibilityIdentifier("ap-takeover-blocked")
                     }
                     HStack(spacing: 8) {
                         APButton(title: "재개", icon: "play.fill", primary: true, enabled: can, help: "같은 세션으로 이어 갑니다", axid: "ap-resume") { ap.send("resume", run) }
@@ -1955,7 +1955,7 @@ struct APRunningScreen: View {
             if t.refusedAt != nil, !t.blocks.isEmpty || !t.cards.isEmpty {
                 Text("돌려주지 못했습니다\(t.refusedAt.map { " · " + apClock($0) } ?? "")").boardFont(APType.note, weight: .semibold).foregroundStyle(APColor.fail)
                 ForEach(Array(t.blocks.enumerated()), id: \.offset) { i, b in
-                    apNote(apScreenWords(apPlain(b)), APColor.fail).accessibilityIdentifier("ap-giveback-why-\(i)")
+                    apNote(apRunWords(run, apPlain(b)), APColor.fail).accessibilityIdentifier("ap-giveback-why-\(i)")
                 }
                 ForEach(t.cards, id: \.id) { c in giveCard(run, c, can: can) }
             }
@@ -1966,15 +1966,16 @@ struct APRunningScreen: View {
 
     private func giveCard(_ run: APRun, _ c: APGivebackCard, can: Bool) -> some View {
         let picked = ap.takeoverAnswers[run.id]?[c.id]
+        let words = { (t: String) in apScreenWords(t, keep: run.screenKeep + c.files) }
         return VStack(alignment: .leading, spacing: 4) {
-            Text(apScreenWords(c.title)).boardFont(APType.body, weight: .semibold)
-            Text(apScreenWords(c.why)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(words(c.title)).boardFont(APType.body, weight: .semibold)
+            Text(words(c.why)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text(c.files.prefix(8).joined(separator: ", ") + (c.files.count > 8 ? " 외 \(c.files.count - 8)개" : ""))
                 .boardFont(APType.monoSmall).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
             WrapRow(spacing: 6) {
                 ForEach(c.options, id: \.key) { o in
-                    APChoice(title: apScreenWords(o.label) + (o.key == c.recommended ? "(추천)" : ""), on: picked == o.key, enabled: can,
-                             help: apScreenWords(o.note), axid: "ap-giveback-card-\(c.id)-\(o.key)") { ap.answerCard(run, c, o.key) }
+                    APChoice(title: words(o.label) + (o.key == c.recommended ? "(추천)" : ""), on: picked == o.key, enabled: can,
+                             help: words(o.note), axid: "ap-giveback-card-\(c.id)-\(o.key)") { ap.answerCard(run, c, o.key) }
                 }
             }
             if picked == "wait" { apNote("되돌리거나 고친 뒤 다시 돌려주기를 누릅니다.") }
@@ -2001,7 +2002,7 @@ struct APRunningScreen: View {
             if let rest = apRestText(run) {
                 Label { Text("쉬는 중 · " + rest) } icon: { Image(systemName: "moon.zzz.fill") }
                     .boardFont(APType.note, weight: .semibold).foregroundStyle(apStateChip(run).1).fixedSize(horizontal: false, vertical: true)
-                    .hint((run.reason.isEmpty ? "" : apScreenWords(run.reason) + " ") + "기다리면 저절로 이어 갑니다.")
+                    .hint((run.reason.isEmpty ? "" : apRunWords(run, run.reason) + " ") + "기다리면 저절로 이어 갑니다.")
                     .accessibilityIdentifier("ap-rest")
             } else if run.state == "starting" {
                 apNote("출발하는 중")
@@ -2214,7 +2215,7 @@ struct APRunningScreen: View {
         let ended = u.status != "pending" && u.status != "running"
         return VStack(alignment: .leading, spacing: 8) {
             if !info.isEmpty { note(info) }
-            if ended, u.status != "done", !u.reason.isEmpty { apNote(apScreenWords(apPlain(u.reason)), u.status == "failed" ? APColor.fail : .secondary) }
+            if ended, u.status != "done", !u.reason.isEmpty { apNote(apRunWords(run, apPlain(u.reason)), u.status == "failed" ? APColor.fail : .secondary) }
             if ended, !compact { APReport(unit: reports["\(run.id)/\(u.n)"] ?? apLiveReport(run, u)) }
             if u.status != "pending" { unitLog(run, u) }
         }
@@ -2291,7 +2292,7 @@ struct APRunningScreen: View {
                 if moreOpen { moreRow(run, can: can) }
                 if run.state != apTakenOverState {
                     if run.state != "paused", let b = run.takeover?.blocked {
-                        apNote("직접 하기를 하지 않았습니다(일시정지로 둠): " + apScreenWords(apPlain(b)), APColor.fail).accessibilityIdentifier("ap-takeover-blocked")
+                        apNote("직접 하기를 하지 않았습니다(일시정지로 둠): " + apRunWords(run, apPlain(b)), APColor.fail).accessibilityIdentifier("ap-takeover-blocked")
                     }
                     if let err = ap.takeoverError[run.id] { apNote(err, APColor.fail).accessibilityIdentifier("ap-takeover-error") }
                 }
@@ -2705,7 +2706,7 @@ struct APSayBox: View {
                             Spacer(minLength: 0)
                         }
                         Text(l.text).boardFont(APType.body).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                        if !l.detail.isEmpty { apNote(apScreenWords(l.detail)) }
+                        if !l.detail.isEmpty { apNote(apRunWords(run, l.detail)) }
                     }
                     .padding(.leading, 4)
                     .accessibilityElement(children: .combine)
@@ -3177,6 +3178,7 @@ struct APCard: Equatable, Identifiable {
     var recommended = ""
     var unit: String?            // 이 카드가 정하는 단위 id(빼기 답이면 대기열에서 뺀다)
     var policy = false
+    var keep: [String] = []      // 글에 끼운 사람·모델의 값(할 일 제목·모델이 쓴 까닭·하네스 글) — 화면 낱말로 바꾸지 않는다(apCardScreen). json 에는 넣지 않는다
     var json: [String: Any] {
         var o: [String: Any] = ["id": id, "kind": kind, "title": title, "why": why, "recommended": recommended, "policy": policy,
                                 "options": options.map { ["key": $0.key, "label": $0.label, "note": $0.note] }]
@@ -3185,101 +3187,23 @@ struct APCard: Equatable, Identifiable {
     }
 }
 
-// 출발 전 질문(카드) 글을 화면 낱말로(2차 단계 3) — 카드 글은 엔진·규칙(apProbeCard·apCriticCard·apPrerunCard·apHarnessCard 등)과 보드가 만들고,
-// (2차 단계 4) 엔진이 쓰고 엔진 control·status·진행 기록에도 쓰이는 글(직접 하기 잠금 까닭 apTakeoverBlock, 돌려받지 못한 까닭과 카드 apGivebackCheck,
-// 쉬는 까닭·할 일이 멈춘 까닭 run.json reason, 보낸 말의 까닭 inbox why)도 보일 때만 이것으로 바꾼다. 진행 기록(events.jsonl) 줄은 엔진 기록 그대로 둔다.
-// 출발할 때 cards.json 으로 할 일 세션(모델)이 읽으며 확인 방법 고치기 세션에도 까닭이 넘어간다. 모델 행동이 바뀌지 않게 원문(규칙 글·cards.json)은 그대로 두고
-// 보일 때만 바꾼다. 앞에서부터 차례로(긴 말 먼저) 바꾸고, 받침이 달라지는 낱말은 바로 뒤 조사(가/이·를/을·는/은·와/과·로/으로)를 맞춘다.
-// 새 낱말에는 옛 낱말이 들어 있지 않아 두 번 거쳐도 같다
-private let apScreenTable: [(String, String)] = [
-    ("터미널로 이어받기", "직접 하기"),
-    ("이미 사람이 이어받았습니다", "이미 사람이 직접 하고 있습니다"),
-    ("사람이 이어받은 상태", "사람이 직접 하는 상태"),
-    ("사람이 이어받음", "사람이 직접 함"),
-    ("이어받을 세션", "직접 할 세션"),
-    ("이어받은 동안", "직접 하는 동안"),
-    ("이어받은 세션", "직접 하던 세션"),
-    ("이어받기 전", "직접 하기 전"),
-    ("이어받을 때", "직접 하기 시작할 때"),
-    ("이어받은 뒤", "직접 하기 시작한 뒤"),
-    ("하네스(CLAUDE.md·.claude/·.mcp.json)를", "프로젝트 규칙(CLAUDE.md·.claude/·.mcp.json)을"),
-    ("미통과", "실패"),
-    ("합치기·승격", "결과 리뷰"),
-    ("승격 차례", "합치는 순서"),
-    ("판정 비판 세션", "확인 방법 점검"),
-    ("판정 비판", "확인 방법 점검"),
-    ("비판 세션", "점검 세션"),
-    ("비판 모델", "점검 모델"),
-    ("반대 탐침", "확인 방법 시험"),
-    ("탐침", "시험"),
-    ("판정 명령", "확인 방법"),
-    ("판정 시나리오", "확인 시나리오"),
-    ("판정 미리 돌리기", "확인 방법 미리 돌려 보기"),
-    ("판정 놓침", "확인 놓침"),
-    ("모델 판정", "모델 확인"),
-    ("판정하", "확인하"),
-    ("판정", "확인 방법"),
-    ("출발 카드", "출발 전 질문"),
-    ("카드", "질문"),
-    ("멈출 선", "한도선"),
-    ("하네스 확인 지점", "프로젝트 규칙의 확인 지점"),
-    ("하네스", "프로젝트 규칙"),
-    ("미룬 사람 몫", "남겨 둔 일"),
-    ("미룬 몫", "남겨 둔 일"),
-    ("단위 상한", "할 일 한도"),
-    ("상한", "한도"),
-    ("단위", "할 일"),
-    ("승격", "합치기"),
-    ("원래 작업 트리", "원래 폴더"),
-    ("버리는 작업 트리", "버리는 작업 폴더"),
-    ("따로 작업 트리", "자율주행 작업 폴더"),
-    ("원천", "시작점"),
-    ("next_start 에 ", "남겨 둔 일로 "),
-]
+// 출발 전 질문(카드)·엔진이 쓴 글을 화면 낱말로(2차 단계 3·4) — 바꾸기 표와 규칙은 AutopilotRules 의 apScreenWords(ScreenWords.swift, 2차 검토 G3 에서 옮김).
+// 원문(규칙 글·cards.json·run.json reason·inbox why·준비 줄의 엔진 글)은 그대로 두고 보일 때만 바꾼다. 진행 기록(events.jsonl) 줄은 엔진 기록 그대로 둔다.
+// 쓰는 곳은 글에 끼운 사람·모델의 값(할 일 제목·모델이 쓴 까닭·사용자 하네스 글 등)을 keep 으로 넘겨 그 조각은 바꾸지 않는다
 
-// 받침 — 한글 음절이면 받침이 있는지와 그 받침이 ㄹ 인지. 한글이 아니면 nil
-private func apBatchim(_ c: Character?) -> (has: Bool, rieul: Bool)? {
-    guard let u = c?.unicodeScalars.first?.value, (0xAC00...0xD7A3).contains(u) else { return nil }
-    let t = (u - 0xAC00) % 28
-    return (t != 0, t == 8)
+// 실행의 엔진 글(run.json reason·할 일 reason·inbox why·돌려받지 못한 까닭과 카드)을 화면 낱말로 — 엔진이 끼운 할 일 제목·저장소 이름은 그대로
+extension APRun {
+    var screenKeep: [String] { units.map(\.title) + repos.map { ($0 as NSString).lastPathComponent } }
 }
-private func apHangul(_ c: Character?) -> Bool { apBatchim(c) != nil }
+func apRunWords(_ r: APRun, _ text: String) -> String { apScreenWords(text, keep: r.screenKeep) }
 
-// 조사 짝(받침 없는 말 뒤, 받침 있는 말 뒤) — 긴 것부터 본다. 한 글자 조사는 뒤에 한글이 바로 이어지면(다른 낱말의 일부) 건드리지 않는다
-private let apParticles: [(String, String)] = [("라는", "이라는"), ("라고", "이라고"), ("로", "으로"), ("가", "이"), ("를", "을"), ("는", "은"), ("와", "과")]
-
-func apScreenWords(_ text: String) -> String {
-    var s = text
-    for (old, new) in apScreenTable where s.contains(old) {
-        let ob = apBatchim(old.last), nb = apBatchim(new.last)
-        let fix = ob != nil && nb != nil && (ob!.has != nb!.has || ob!.rieul != nb!.rieul)
-        var out = "", rest = Substring(s)
-        while let r = rest.range(of: old) {
-            out += rest[rest.startIndex..<r.lowerBound] + new
-            rest = rest[r.upperBound...]
-            guard fix, let nb else { continue }
-            for (bare, after) in apParticles {
-                // 지금 붙은 조사(옛 말 받침에 맞는 꼴) → 새 말 받침에 맞는 꼴. 로/으로는 ㄹ 받침 뒤에서도 "로"
-                let cur = ob!.has && !(bare == "로" && ob!.rieul) ? after : bare
-                let want = nb.has && !(bare == "로" && nb.rieul) ? after : bare
-                guard rest.hasPrefix(cur), cur != want else { continue }
-                let next = rest.dropFirst(cur.count).first
-                if cur.count == 1, apHangul(next), !(bare == "로" && ["는", "도", "서", "써", "의", "만"].contains(next!)) { continue }
-                out += want
-                rest = rest.dropFirst(cur.count)
-                break
-            }
-        }
-        s = out + rest
-    }
-    return s
-}
-
-// 카드 하나를 화면 낱말로 — 이름·제목·까닭·답 글·답 설명. id·kind·답 키·추천 키는 그대로(답 저장은 원래 카드로)
-func apCardScreen(_ c: APCard) -> APCard {
+// 카드 하나를 화면 낱말로 — 이름·제목·까닭·답 글·답 설명. id·kind·답 키·추천 키는 그대로(답 저장은 원래 카드로).
+// 끼운 값은 카드가 쥔 keep 과 화면이 아는 값(extra: 할 일 제목 등)
+func apCardScreen(_ c: APCard, extra: [String] = []) -> APCard {
     var x = c
-    x.label = apScreenWords(c.label); x.title = apScreenWords(c.title); x.why = apScreenWords(c.why)
-    x.options = c.options.map { APOption(key: $0.key, label: apScreenWords($0.label), note: apScreenWords($0.note)) }
+    let k = c.keep + extra
+    x.label = apScreenWords(c.label, keep: k); x.title = apScreenWords(c.title, keep: k); x.why = apScreenWords(c.why, keep: k)
+    x.options = c.options.map { APOption(key: $0.key, label: apScreenWords($0.label, keep: k), note: apScreenWords($0.note, keep: k)) }
     return x
 }
 
@@ -3306,6 +3230,7 @@ struct APPrepLine: Equatable, Identifiable {
     var sec: Double?
     var note = ""
     var detail: [String] = []
+    var keep: [String] = []      // note·detail 에 끼운 사람·모델의 값 — 화면 낱말로 바꾸지 않는다(2차 검토 G3)
 }
 
 struct APRepoInfo: Equatable {
@@ -4175,13 +4100,23 @@ extension APRecords {
         return out
     }
 
-    private func setLine(_ id: String, _ state: String, note: String? = nil, detail: [String]? = nil) {
+    // keep: note·detail 에 끼운 사람·모델의 값(화면 낱말로 바꾸지 않음). 글을 바꾸면서 keep 을 주지 않으면 비운다
+    private func setLine(_ id: String, _ state: String, note: String? = nil, detail: [String]? = nil, keep: [String]? = nil) {
         guard let i = lines.firstIndex(where: { $0.id == id }) else { return }
         let now = Date().timeIntervalSince1970
         if state == "run" { lines[i].started = now } else if let s = lines[i].started { lines[i].sec = now - s }
         lines[i].state = state
         if let note { lines[i].note = note }
         if let detail { lines[i].detail = detail }
+        if let keep { lines[i].keep = keep } else if note != nil || detail != nil { lines[i].keep = [] }
+    }
+    // 준비 줄·질문 글에 끼었을 수 있는 값(할 일 제목·스토리 제목·가져온 항목 제목) — 엔진 글이 제목을 묶지 않고 끼워도 화면 낱말로 바꾸지 않게(2차 검토 G3)
+    var screenKeep: [String] {
+        var k = units.map(\.title) + stories.map(\.title) + carryPark.map(\.title) + carryNew.map(\.title)
+        k += importItems.compactMap { $0["title"] as? String }
+        k += (draftResult["units"] as? [[String: Any]] ?? []).compactMap { $0["title"] as? String }
+        if let e = epicInfo, !e.title.isEmpty { k.append(e.title) }
+        return k
     }
 
     // 엔진 출발 전 확인(status --json)과 판정 미리 돌리기(prerun). 준비(2단계)와 출발 확인의 다시 확인이 함께 쓴다
@@ -4315,13 +4250,13 @@ extension APRecords {
                       options: [APOption(key: "fix_check", label: "판정을 고치고 다음 출발로", note: "이 단위는 이번 실행에서 빼고 판정(시나리오)을 고칩니다"),
                                 APOption(key: "keep", label: "그대로 두기", note: "단위에 넣습니다. 그 기준은 일하지 않아도 통과로 남을 수 있습니다"),
                                 APOption(key: "drop", label: "이번 실행에서 빼기")],
-                      recommended: c["recommended"] as? String ?? "fix_check", unit: c["unit_id"] as? String)
+                      recommended: c["recommended"] as? String ?? "fix_check", unit: c["unit_id"] as? String, keep: [c["scenario"] as? String ?? ""])
     }
     nonisolated static func criterionCard(_ g: [String: Any]) -> APCard? {
         guard let id = g["card"] as? String else { return nil }
         let opts = (g["options"] as? [[String: Any]] ?? []).map { APOption(key: $0["key"] as? String ?? "", label: $0["label"] as? String ?? "", note: $0["note"] as? String ?? "") }
         return APCard(id: id, kind: "criterion", label: "실행 파일이 없는 수용 기준", title: g["title"] as? String ?? "", why: g["why"] as? String ?? "",
-                      options: opts, recommended: g["recommended"] as? String ?? apCriterionDrop)
+                      options: opts, recommended: g["recommended"] as? String ?? apCriterionDrop, keep: [g["text"] as? String ?? ""])   // 수용 기준 글은 초안 세션이 씀
     }
 
     private func finishCheck() {
@@ -4342,7 +4277,7 @@ extension APRecords {
                               why: "일을 하지 않아도 통과하므로, 이미 끝난 일이거나 판정이 약합니다.",
                               options: [APOption(key: "drop", label: "이번 실행에서 빼기"), APOption(key: "fix_check", label: "판정을 고치고 다음 출발로"),
                                         APOption(key: "keep", label: "그대로 두기", note: "단위에 넣습니다. 일하지 않고 통과로 남을 수 있습니다")],
-                              recommended: "drop", unit: u.id))
+                              recommended: "drop", unit: u.id, keep: [u.title]))
         }
         // 시험 실행기(⑪-1): 이미 통과한 시나리오 카드(빼기·판정 고치기 답이면 그 단위를 뺀다)와 실행 파일이 없는 수용 기준 카드(단위는 남고 기준만)
         for c in scenarioCards where units.contains(where: { $0.id == c.unit && $0.excluded == nil && $0.blocked == nil && !prerunPassed.contains($0.id) }) {
@@ -4363,14 +4298,14 @@ extension APRecords {
                               options: [APOption(key: "park", label: "다시 미룸", note: "이번 실행에서도 그 부분은 보류하고 결과 기록에 남깁니다"),
                                         APOption(key: "decide", label: "근거 문서로 정해도 됨", note: "사람 몫이 아니라고 보고 모델이 근거 문서와 대조해 정합니다"),
                                         APOption(key: "close", label: "닫음", note: "더 묻지 않습니다. 이번 실행은 그 부분을 하지 않습니다")],
-                              recommended: "park"))
+                              recommended: "park", keep: [c.title, c.why]))
         }
         for u in units where u.excluded == nil && u.blocked == nil {
             guard let m = estimate(u).min, m >= u.capMin * 2 / 3 else { continue }
             out.append(APCard(id: "size-\(u.id)", kind: "size", label: "단위 크기", title: "\(u.title) 단위가 단위 상한에 가깝습니다",
                               why: "예상 \(Int(m.rounded()))분으로 상한 \(Int(u.capMin))분의 \(Int((m / u.capMin * 100).rounded()))%입니다. 넘으면 '상한에서 멈춤'으로 남고 다음 출발 카드로 넘어갑니다.",
                               options: [APOption(key: "keep", label: "그대로"), APOption(key: "drop", label: "이번엔 빼기", note: "대기열에 남아 다음 출발에서 다시 보입니다")],
-                              recommended: "keep", unit: u.id))
+                              recommended: "keep", unit: u.id, keep: [u.title]))
         }
         // 실행 중에 새로 필요해진 티켓(4단계 ⑩-3, 설계 5장 6절) — Jira 연결 실행의 정책 카드. 답은 answers.json 으로 엔진·모델에 간다
         if units.contains(where: { $0.story != nil && $0.excluded == nil }) {
@@ -4833,7 +4768,8 @@ extension APRecords {
                         detail.append((d["via"] as? String == "mcp" ? "MCP 읽기 세션" + ((d["cost_usd"] as? NSNumber).map { String(format: " · %.3f USD", $0.doubleValue) } ?? "")
                                        : "요청 \(req)건") + " · 가린 비밀 \((d["redacted"] as? NSNumber)?.intValue ?? 0)개")
                         if let im = d["image_note"] as? String { detail.append(apDocText(im, 200)) }
-                        self.setLine(lid, "done", note: "'\(apDocText(d["title"] as? String ?? "", 80))' · \(apDocText(d["summary"] as? String ?? "", 120))", detail: detail)
+                        let title = apDocText(d["title"] as? String ?? "", 80), summary = apDocText(d["summary"] as? String ?? "", 120)
+                        self.setLine(lid, "done", note: "'\(title)' · \(summary)", detail: detail, keep: [title, summary])   // 읽은 문서의 제목·요약은 바깥 글
                     } else {
                         if req > 0 { detail.append("요청 \(req)건") }
                         self.setLine(lid, "fail", note: note, detail: detail)
@@ -5045,15 +4981,18 @@ extension APRecords {
     nonisolated static func draftCard(_ c: [String: Any]) -> APCard? {
         guard let id = c["id"] as? String else { return nil }
         let opts = (c["options"] as? [[String: Any]] ?? []).map { APOption(key: $0["key"] as? String ?? "", label: $0["label"] as? String ?? "", note: $0["note"] as? String ?? "") }
-        return APCard(id: "draft-" + id, kind: "draft", label: "초안 세션이 물음", title: c["title"] as? String ?? "", why: c["why"] as? String ?? "",
-                      options: opts, recommended: c["recommended"] as? String ?? "")
+        let title = c["title"] as? String ?? "", why = c["why"] as? String ?? ""
+        return APCard(id: "draft-" + id, kind: "draft", label: "초안 세션이 물음", title: title, why: why,
+                      options: opts, recommended: c["recommended"] as? String ?? "",
+                      keep: [title, why] + opts.flatMap { [$0.label, $0.note] })   // 초안 세션(모델)이 쓴 질문은 바꾸지 않는다
     }
     // 지시가 다루지 않은 하네스 확인 지점 → 출발 카드(막지 않고 묻는다)
     nonisolated static func harnessCard(_ m: [String: Any]) -> APCard? {
         guard let id = m["card"] as? String else { return nil }
         let opts = (m["options"] as? [[String: Any]] ?? []).map { APOption(key: $0["key"] as? String ?? "", label: $0["label"] as? String ?? "", note: $0["note"] as? String ?? "") }
         return APCard(id: id, kind: "harness", label: "하네스 확인 지점", title: m["title"] as? String ?? "", why: m["why"] as? String ?? "",
-                      options: opts, recommended: m["recommended"] as? String ?? "defer")
+                      options: opts, recommended: m["recommended"] as? String ?? "defer",
+                      keep: [m["text"] as? String ?? "", m["file"] as? String ?? ""])   // 사용자 하네스 글과 파일 자리
     }
 
     // 출발 가지를 바꾸면(기존 저장소) 출발 전 자율주행 가지를 새 출발 가지에서 다시 만든다 — 뼈대(새 폴더)·시나리오 커밋을 다시 하고(모델 0) 확인·미리 돌리기
@@ -5302,6 +5241,11 @@ extension APRecords {
     }
 }
 
+// 확인 방법 차이 줄에 끼운 값(할 일 제목·앞뒤 판정 명령·시나리오 글, 모델·사람이 씀) — 화면 낱말로 바꾸지 않는다(2차 검토 G3)
+func apJudgeChangeKeep(_ changes: [[String: Any]]) -> [String] {
+    changes.flatMap { c in ["title", "old", "new"].compactMap { c[$0] as? String } }
+}
+
 // 판정 차이 칸 이름: check 판정 명령 · scenarios 시나리오 목록 · scenario:<파일> 그 시나리오 글
 func apJudgeFieldLabel(_ f: String) -> String {
     f == "check" ? "확인 방법" : f == "scenarios" ? "시나리오 목록" : f.hasPrefix("scenario:") ? "시나리오 \(f.dropFirst(9)) 글" : f
@@ -5318,7 +5262,8 @@ extension APStart {
     // "판정 고치기"를 고른 확인된 지적(탐침·비판 세션)
     var fixPicked: [APCard] { (probeCards + criticCards).filter { ["probe", "critic"].contains($0.kind) && answers[$0.id] == apFixCheck } }
 
-    nonisolated static func critCard(_ c: [String: Any], topic: Bool) -> APCard? {
+    // results: 비판 세션 결과(critic 의 results) — 카드 글에 끼운 지적 까닭(모델이 씀)·확인 못 한 까닭을 화면 낱말로 바꾸지 않게(2차 검토 G3)
+    nonisolated static func critCard(_ c: [String: Any], topic: Bool, results: [[String: Any]] = []) -> APCard? {
         guard let id = c["id"] as? String else { return nil }
         let kind = c["kind"] as? String ?? ""
         let label = ["probe": "반대 탐침 · 망친 결과물로도 통과", "critic": "판정 비판 · 확인된 지적", "critic_unverified": "판정 비판 · 확인 안 됨",
@@ -5333,8 +5278,13 @@ extension APStart {
             let k = o["key"] as? String ?? ""
             return APOption(key: k, label: o["label"] as? String ?? "", note: o["note"] as? String ?? notes[k] ?? "")
         }
+        var keep = [c["file"] as? String ?? "", c["judge"] as? String ?? ""]
+        if let f = c["finding"] as? String, let r = results.first(where: { $0["id"] as? String == f }) {
+            keep += [r["why"] as? String ?? "", r["note"] as? String ?? ""] + ((r["files"] as? [Any]) ?? []).compactMap { $0 as? String }
+        }
+        if kind == "critic_reading" { keep += opts.map(\.label) }   // 해석 고르기의 답 글은 비판 세션(모델)이 씀
         return APCard(id: id, kind: kind, label: label, title: c["title"] as? String ?? "", why: c["why"] as? String ?? "", options: opts,
-                      recommended: c["recommended"] as? String ?? "", unit: kind == "fix_weak" ? nil : c["unit_id"] as? String)
+                      recommended: c["recommended"] as? String ?? "", unit: kind == "fix_weak" ? nil : c["unit_id"] as? String, keep: keep)
     }
 
     // 반대 탐침 줄과 카드(prerun.json 의 units[].probes·probe_cards)
@@ -5373,7 +5323,8 @@ extension APStart {
                 MainActor.assumeIsolated {
                     guard self.dir == d else { return }
                     self.criticSummary = o
-                    self.criticCards = (o["cards"] as? [[String: Any]] ?? []).compactMap { APStart.critCard($0, topic: self.source == "topic") }
+                    let results = o["results"] as? [[String: Any]] ?? []
+                    self.criticCards = (o["cards"] as? [[String: Any]] ?? []).compactMap { APStart.critCard($0, topic: self.source == "topic", results: results) }
                     let c = o["counts"] as? [String: Any] ?? [:]
                     func n(_ k: String) -> Int { (c[k] as? NSNumber)?.intValue ?? 0 }
                     if o["ok"] as? Bool != true {
@@ -5393,7 +5344,7 @@ extension APStart {
                         self.setLine("critic", n("confirmed") > 0 ? "warn" : "done",
                                      note: "모델 \(o["model"] as? String ?? "?")(작성 \(o["author_model"] as? String ?? "?")) · 지적 \(res.count): 확인 \(n("confirmed")) · 확인 안 됨 \(n("unverified")) · 해석 \(n("reading")) · 확인 방법이 막음 \(n("refuted"))"
                                         + (same ? " · 저장소·프로젝트 규칙 그대로" : " · 저장소·프로젝트 규칙이 앞뒤로 다릅니다"),
-                                     detail: detail)
+                                     detail: detail, keep: res.flatMap { [$0["why"] as? String ?? "", $0["note"] as? String ?? ""] })   // 지적 까닭은 비판 세션(모델)이 씀
                     }
                     self.fixing = false
                     self.finishCheck()
@@ -5421,7 +5372,8 @@ extension APStart {
                         self.setLine("misses", open > 0 ? "warn" : "done",
                                      note: open > 0 ? "열린 확인 놓침 \(open)건(확인 방법 쪽 \(oj) · 지시 쪽 \(open - oj)) · 다음 세션에 근거로 넘깁니다"
                                                     : (o["project"] is String ? "열린 확인 놓침이 없습니다" : "이 프로젝트의 기록이 아직 없습니다"),
-                                     detail: rows.map { "[\($0["label"] as? String ?? "")] \($0["title"] as? String ?? "") · \($0["why"] as? String ?? "")" })
+                                     detail: rows.map { "[\($0["label"] as? String ?? "")] \($0["title"] as? String ?? "") · \($0["why"] as? String ?? "")" },
+                                     keep: rows.compactMap { $0["title"] as? String })   // 지난 실행의 할 일 제목
                         self.missesUsed = open > 0 ? rows.compactMap { $0["id"] as? String } : []
                     }
                     then()
@@ -5477,7 +5429,8 @@ extension APStart {
                                  detail: changes.map { "\($0["title"] as? String ?? ""): \(apJudgeFieldLabel($0["field"] as? String ?? "")) \($0["old"] as? String ?? "") → \($0["new"] as? String ?? "")" }
                                     + (o["harness_files"] as? [[String: Any]] ?? []).map { "넘긴 프로젝트 규칙 파일 · \($0["path"] as? String ?? "")" }
                                     + apStrings(o["warnings"])
-                                    + ["모델 \(o["model"] as? String ?? "?") · " + String(format: "%.0f초", (o["sec"] as? NSNumber)?.doubleValue ?? 0)])
+                                    + ["모델 \(o["model"] as? String ?? "?") · " + String(format: "%.0f초", (o["sec"] as? NSNumber)?.doubleValue ?? 0)],
+                                 keep: apJudgeChangeKeep(changes))
                     then()
                 }
             }
@@ -5531,11 +5484,13 @@ extension APStart {
                 let id = apHarnessPolicyId(p)
                 guard seen.insert(id).inserted else { continue }
                 out.append(APCard(id: id, kind: "harness_policy", label: t.label, title: t.title, why: t.why,
-                                  options: t.options.map { APOption(key: $0.key, label: $0.label, note: $0.note) }, recommended: t.recommended, policy: true))
+                                  options: t.options.map { APOption(key: $0.key, label: $0.label, note: $0.note) }, recommended: t.recommended, policy: true,
+                                  keep: [p.text, p.file]))
             } else if missing.contains(p.place) {
                 let t = apHarnessCard(p)
                 out.append(APCard(id: apHarnessCardId(p), kind: "harness", label: t.label, title: t.title, why: t.why.replacingOccurrences(of: "초안 세션이 쓴 자율주행 지시", with: "자율주행 지시"),
-                                  options: t.options.map { APOption(key: $0.key, label: $0.label, note: $0.note) }, recommended: t.recommended))
+                                  options: t.options.map { APOption(key: $0.key, label: $0.label, note: $0.note) }, recommended: t.recommended,
+                                  keep: [p.text, p.file]))
             }
         }
         harnessCards = out
@@ -5626,7 +5581,8 @@ extension APStart {
                                                     : "사람이 약해진 고침을 받았습니다(확인 방법 \(judgeChanges.count)곳 바뀜 · \(weakTaken.first ?? "")\(weakTaken.count > 1 ? " 외 \(weakTaken.count - 1)" : ""))")
                     + " · 시나리오 다시 커밋 → 시험·반례를 다시 돌립니다",
                 detail: items.map { "\($0["unit"] as? String ?? "") · \(($0["judge"] as? String).map { $0 == "check" ? "확인 방법" : $0 } ?? "확인 방법"): \($0["why"] as? String ?? "")" }
-                    + judgeChanges.map { "\($0["title"] as? String ?? "") \(apJudgeFieldLabel($0["field"] as? String ?? "")): \($0["old"] as? String ?? "") → \($0["new"] as? String ?? "")" })
+                    + judgeChanges.map { "\($0["title"] as? String ?? "") \(apJudgeFieldLabel($0["field"] as? String ?? "")): \($0["old"] as? String ?? "") → \($0["new"] as? String ?? "")" },
+                keep: items.compactMap { $0["why"] as? String } + apJudgeChangeKeep(judgeChanges))   // 고칠 것 까닭·바뀐 확인 방법 글은 모델이 씀
         critRound = k; keepHistory = true
         seedScenarios { ok in if ok { self.topicCheck() } else { self.fixing = false } }
     }
@@ -6512,9 +6468,10 @@ struct APStep2: View {
                 Text(l.title).boardFont(APType.label, weight: .bold).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            if !l.note.isEmpty { Text(apScreenWords(l.note)).boardFont(APType.body).foregroundStyle(APColor.fail).fixedSize(horizontal: false, vertical: true) }
+            let k = l.keep + s.screenKeep
+            if !l.note.isEmpty { Text(apScreenWords(l.note, keep: k)).boardFont(APType.body).foregroundStyle(APColor.fail).fixedSize(horizontal: false, vertical: true) }
             ForEach(Array(l.detail.prefix(8).enumerated()), id: \.offset) { _, d in
-                Text("· " + apScreenWords(d)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("· " + apScreenWords(d, keep: k)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if l.detail.count > 8 { apNote("… \(l.detail.count - 8)줄 더") }
             if l.id.hasPrefix("link-"), l.state == "fail" {
@@ -6532,7 +6489,8 @@ struct APStep2: View {
     }
 
     // 준비 줄 목록(전에는 2단계 왼쪽) — 꼬리표·이름·시간(이름 바로 옆), 짧은 결과와 자세한 것. 알림·실패 줄은 테두리.
-    // 줄 글에는 엔진이 낸 글(확인 놓침 줄·프로젝트 규칙 기준 등)이 섞여 보일 때만 화면 낱말로 바꾼다(apScreenWords, 엔진 출력·파일은 그대로)
+    // 줄 글에는 엔진이 낸 글(확인 놓침 줄·프로젝트 규칙 기준 등)이 섞여 보일 때만 화면 낱말로 바꾼다(apScreenWords, 엔진 출력·파일은 그대로).
+    // 줄에 끼운 사람·모델의 값(l.keep)과 할 일·스토리·가져온 항목 제목(s.screenKeep)은 바꾸지 않는다(2차 검토 G3)
     private var lineList: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(s.lines) { l in line(l) }
@@ -6553,9 +6511,10 @@ struct APStep2: View {
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 3) {
-                if !l.note.isEmpty { Text(apScreenWords(l.note)).boardFont(APType.note).foregroundStyle(l.state == "fail" ? APColor.fail : (att ? Color.primary.opacity(0.9) : .secondary)).fixedSize(horizontal: false, vertical: true) }
+                let k = l.keep + s.screenKeep
+                if !l.note.isEmpty { Text(apScreenWords(l.note, keep: k)).boardFont(APType.note).foregroundStyle(l.state == "fail" ? APColor.fail : (att ? Color.primary.opacity(0.9) : .secondary)).fixedSize(horizontal: false, vertical: true) }
                 ForEach(Array(l.detail.prefix(8).enumerated()), id: \.offset) { _, d in
-                    Text("· " + apScreenWords(d)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("· " + apScreenWords(d, keep: k)).boardFont(APType.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if l.detail.count > 8 { apNote("… \(l.detail.count - 8)줄 더") }
             }
@@ -6791,7 +6750,7 @@ struct APQuestions: View {
 
     // 질문 한 장 — 종류·제목·까닭, 답(가 나 다…)과 추천 표시. 글은 화면 낱말로(apCardScreen, 원문은 cards.json 그대로)
     private func card(_ i: Int, _ c0: APCard) -> some View {
-        let c = apCardScreen(c0)
+        let c = apCardScreen(c0, extra: s.screenKeep)
         let a = s.answers[c.id]
         let letters = ["가", "나", "다", "라", "마"]
         return VStack(alignment: .leading, spacing: 7) {
@@ -6834,7 +6793,7 @@ struct APQuestions: View {
             Spacer(minLength: 6)
             if a == nil {
                 APButton(title: "추천대로 하고 다음", role: .primary, enabled: rec != nil && !s.starting,
-                         help: rec.map { "추천 답 '\(apScreenWords($0.label))'을 고르고 다음 질문으로 갑니다" } ?? "추천 답이 없는 질문입니다. 답을 골라 주세요", axid: "ap-ask-go") {
+                         help: rec.map { "추천 답을 고르고 다음 질문으로 갑니다(추천: \(apScreenWords($0.label, keep: c.keep + s.screenKeep)))" } ?? "추천 답이 없는 질문입니다. 답을 골라 주세요", axid: "ap-ask-go") {
                     s.answer(c, c.recommended)
                     s.askAdvance(from: i)
                 }
@@ -7377,7 +7336,7 @@ struct APConfirm: View {
                        info: "답은 할 일과 질문에서 바꿉니다. 줄을 누르면 그 질문으로 갑니다. 정책 질문의 답은 출발하면 프로젝트 설정에 남아 다음 출발에 미리 골라집니다")
             if n == 0 { apNote("이번 출발에는 사람이 정할 것이 없습니다.") }
             ForEach(Array(s.cards.enumerated()), id: \.element.id) { i, c0 in
-                let c = apCardScreen(c0)
+                let c = apCardScreen(c0, extra: s.screenKeep)
                 let a = s.answers[c.id].flatMap { k in c.options.first { $0.key == k } }
                 Button { s.ask(c.id) } label: {
                     HStack(alignment: .top, spacing: 8) {
@@ -7592,7 +7551,7 @@ struct APConfirm: View {
             let pol = hc.filter(\.policy).count, left = hc.filter { s.answers[$0.id] == nil }.count
             APFold(title: "출발에 미치는 것: 출발 전 질문 \(hc.count)개", summary: "정책 \(pol) · 빠진 확인 지점 \(hc.count - pol) · 답하지 않은 질문 \(left)", axid: "ap-fold-harness-effects", open: bind("heffects")) {
                 ForEach(hc) { c0 in
-                    let c = apCardScreen(c0)
+                    let c = apCardScreen(c0, extra: s.screenKeep)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         APChip(text: c.policy ? "정책" : "빠짐", color: c.policy ? APColor.jira : APColor.limit)
                         Text(c.title).boardFont(APType.note).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
