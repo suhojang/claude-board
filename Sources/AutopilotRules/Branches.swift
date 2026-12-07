@@ -90,13 +90,37 @@ public func apMergeSources(_ br: [String: Any], stories withAutopilot: Bool) -> 
     return sources
 }
 
+// 합칠 쪽에 이 실행의 커밋이 없는가(2026-12-07 화면 다시 짜기 2차 디버거 5 고침) — 실행 끝의 가지 머리(branches.end, 엔진 endBranches)가 출발 때와 같다.
+// autopilot: 가지를 만든 모든 저장소에서 자율주행 가지(repos.<저장소>.work)의 끝 머리가 출발 가지의 출발 때 머리(repos.<저장소>.base.head)와 같다.
+// 출발 전 자율주행 가지를 이어받은 실행(⑪-2 seed)은 뼈대·시나리오 커밋이 출발 머리 뒤에 있어 비지 않은 것으로 본다.
+// story:<키>: 스토리 가지를 만든 저장소(head 있음)마다 스토리 가지 머리(head, 작업을 합칠 때 엔진이 옮김)가 만든 때 머리(base)와 같다 — 합친 작업이 없다.
+// 끝 머리·출발 머리가 없으면(끝 정리 전·옛 실행) 모르므로 커밋이 있다고 본다(합치기를 숨기지 않는 쪽). 기존 가지끼리 올리는 쪽(branch:)은 늘 거짓
+public func apSourceEmpty(_ br: [String: Any], source: String) -> Bool {
+    func text(_ v: Any?) -> String? { (v as? String).flatMap { $0.isEmpty ? nil : $0 } }
+    if source == "autopilot" {
+        let repos = br["repos"] as? [String: Any] ?? [:], end = br["end"] as? [String: Any] ?? [:]
+        guard !repos.isEmpty else { return false }
+        return repos.allSatisfy { r, v in
+            let i = v as? [String: Any] ?? [:]
+            guard let work = text(i["work"]), let base = text((i["base"] as? [String: Any])?["head"]),
+                  let head = text((end[r] as? [String: Any])?[work]) else { return false }
+            return head == base
+        }
+    }
+    guard source.hasPrefix("story:") else { return false }
+    let made = apStoryRepos((br["stories"] as? [String: Any])?[String(source.dropFirst(6))]).values.filter { $0["head"] != nil }
+    guard !made.isEmpty else { return false }
+    return made.allSatisfy { e in text(e["head"]).map { $0 == text(e["base"]) } ?? false }
+}
+
 // 버린 합칠 쪽(branches.discarded 의 source)
 private func apDiscardedSources(_ br: [String: Any]) -> Set<String> {
     Set((br["discarded"] as? [[String: Any]] ?? []).compactMap { $0["source"] as? String })
 }
 
 // 합치기·승격에 남은 것이 있는가(설계 판단, 2단계 5-3) — 보드 본체의 끝난 실행 줄("합치기 기다림"). 엔진 finish 의 promoted·discarded 로만 본다.
-// 합칠 쪽(자율주행 가지, Jira 면 스토리마다 — apMergeSources)이 버려지지도 승격 차례의 마지막 자율주행 단계(예 live)에 합쳐지지도 않았거나,
+// 합칠 쪽(자율주행 가지, Jira 면 스토리마다 — apMergeSources)이 버려지지도 승격 차례의 마지막 자율주행 단계(예 live)에 합쳐지지도 않았고
+// 이 실행의 커밋이 있거나(apSourceEmpty — 커밋 0개인 합칠 쪽은 합칠 것이 없어 기다림에 세지 않는다, 2026-12-07 디버거 5 고침),
 // 하나라도 그 단계에 합쳤는데 기존 가지끼리의 마지막 단계(예 master ← live)를 아직 안 했으면 남았다.
 // withAutopilot: 스토리가 있어도 자율주행 가지를 합칠 쪽에 넣는가(보드는 Jira 실행이면 스토리 없는 단위가 있을 때, 아니면 늘 넣는다)
 public func apMergeOpen(_ br: [String: Any], steps: [APStep], stories withAutopilot: Bool) -> Bool {
@@ -107,7 +131,7 @@ public func apMergeOpen(_ br: [String: Any], steps: [APStep], stories withAutopi
     let sources = apMergeSources(br, stories: withAutopilot)
     let lastAuto = steps.last { $0.from == "autopilot" }?.into
     func reached(_ s: String) -> Bool { lastAuto.map { done(s, $0) } ?? promoted.contains { $0.source == s } }
-    if sources.contains(where: { !discarded.contains($0) && !reached($0) }) { return true }
+    if sources.contains(where: { !discarded.contains($0) && !reached($0) && !apSourceEmpty(br, source: $0) }) { return true }
     if let last = steps.last, last.from != "autopilot", sources.contains(where: reached), !done(nil, last.into) { return true }
     return false
 }
@@ -118,12 +142,14 @@ public enum APMergeMark: Equatable, Sendable {
     case promoted(String)   // 마지막으로 받은 가지
     case waiting            // 합치기 기다림
     case mixed(promoted: Int, discarded: Int, waiting: Int)   // 합칠 쪽(Jira 면 스토리)마다 결과가 다름 — 그 수
+    case nothing            // 합칠 것 없음 — 합칠 쪽 모두 이 실행의 커밋이 없고 아직 버리지 않음(apSourceEmpty, 2026-12-07 디버거 5 고침)
 
     public var label: String {
         switch self {
         case .discarded: "버림"
         case .promoted(let last): ["master", "main"].contains(last) ? "\(last) 까지 올림" : "\(last) 에 합침"
         case .waiting: "합치기 기다림"
+        case .nothing: "합칠 것 없음"
         case .mixed(let p, let d, let w):
             [(p, "합침"), (d, "버림"), (w, "기다림")].filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }.joined(separator: " · ")
         }
@@ -140,17 +166,18 @@ public enum APMergeMark: Equatable, Sendable {
 
 // 합치기 상태(설계 판단, 2026-10-29 5-3b ② 에서 합칠 쪽마다로): 합칠 쪽(apMergeSources)마다 버림·합침(합친 줄이 있음)·기다림을 정하고,
 // 모두 버렸으면 버림, 모두 합쳤으면 마지막으로 받은 가지, 모두 기다리면 합치기 기다림, 섞이면 섞인 수. 가지 기록(branches.repos)이 없는 실행은 nil.
+// 이 실행의 커밋이 없는 합칠 쪽(apSourceEmpty, 디버거 5 고침)은 기다림으로 세지 않고 나머지로 정한다 — 모두 그렇고 버린 것도 없으면 합칠 것 없음.
 // 마지막으로 받은 가지는 promoted 의 차례로 마지막이면서 into 가 있는 줄이다(시각으로 고르지 않는다. 기존 가지끼리 올린 master 도 셈).
 // withAutopilot 은 apMergeOpen 과 같다 — Jira 단위만 있는 실행이 저장소마다 남기는 쓰이지 않은 자율주행 가지를 지운 줄은 버린 합칠 쪽으로 세지 않는다
 public func apMergeMark(_ br: [String: Any], stories withAutopilot: Bool) -> APMergeMark? {
     guard !((br["repos"] as? [String: Any]) ?? [:]).isEmpty else { return nil }
     let discarded = apDiscardedSources(br)
     let promoted = Set(apPromotedRows(br).filter { !$0.into.isEmpty }.map(\.source))
-    var p = 0, d = 0, w = 0
+    var p = 0, d = 0, w = 0, e = 0
     for s in apMergeSources(br, stories: withAutopilot) {
-        if discarded.contains(s) { d += 1 } else if promoted.contains(s) { p += 1 } else { w += 1 }
+        if discarded.contains(s) { d += 1 } else if promoted.contains(s) { p += 1 } else if apSourceEmpty(br, source: s) { e += 1 } else { w += 1 }
     }
-    if p == 0, w == 0 { return .discarded }
+    if p == 0, w == 0 { return d == 0 && e > 0 ? .nothing : .discarded }
     if d == 0, w == 0, let last = (br["promoted"] as? [[String: Any]] ?? []).compactMap({ $0["into"] as? String }).last { return .promoted(last) }
     if p == 0, d == 0 { return .waiting }
     return .mixed(promoted: p, discarded: d, waiting: w)

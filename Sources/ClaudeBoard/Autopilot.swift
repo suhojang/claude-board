@@ -908,6 +908,7 @@ struct APPastRun: Equatable, Identifiable {
         case .discarded: return (m.label, APColor.muted)
         case .promoted: return (m.label, APColor.ok)
         case .waiting: return (m.label, APColor.wait)
+        case .nothing: return (m.label, APColor.muted)   // 합칠 것 없음(이 실행의 커밋 0개, 디버거 5 고침)
         case .mixed(_, _, let w): return (m.label, w > 0 ? APColor.wait : APColor.ok)
         }
     }
@@ -8055,6 +8056,7 @@ struct APMergeView: Equatable {
     var harnessChanged: [APChange] = []
     var stories: [APMergeStory] = []
     var withAutopilot = true                 // 자율주행 가지 묶음을 보일지(Jira 실행은 스토리 없는 단위가 있을 때만)
+    var emptySources: Set<String> = []       // 이 실행의 커밋이 없는 합칠 쪽(규칙 apSourceEmpty — 실행 끝 가지 머리가 출발 때와 같음, 디버거 5 고침)
     var jira: Bool { !stories.isEmpty }
     // 스토리·자율주행 가지가 마지막으로 합쳐지는 가지(승격 차례에서 자율주행 가지를 받는 마지막 단계, 예 live)
     var lastAuto: String? { steps.last { $0.from == "autopilot" }?.into }
@@ -8254,6 +8256,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             return x
         }
         m.withAutopilot = m.stories.isEmpty || run.units.contains { $0.story == nil }
+        m.emptySources = Set((["autopilot"] + st.keys.map { "story:" + $0 }).filter { apSourceEmpty(br, source: $0) })
         v = m
         mark = m.repos.isEmpty ? nil : apMergeMark(br, stories: m.withAutopilot)
         markAt = (m.promoted.compactMap(\.at) + (br["discarded"] as? [[String: Any]] ?? []).compactMap { apNum($0["at"]) }).max()
@@ -9190,12 +9193,14 @@ struct APMergeSheet: View {
                 }
             }
         } else {
-            if let k = m.mark, k != .waiting {
+            if m.mark == .nothing {
+                nothingCard(v)   // 이 실행의 커밋이 없음 — 합치기 대신 버리기를 주 단추로(디버거 5 고침)
+            } else if let k = m.mark, k != .waiting {
                 Label(k.label + (m.markAt.map { " · " + apDate($0) } ?? ""), systemImage: "checkmark.circle")
                     .boardFont(APType.body, weight: .semibold).foregroundStyle(APColor.ok)
                     .accessibilityIdentifier("ap-merge-state")
             }
-            if !v.run.active { apNote("누를 때만 합칩니다. 자동으로 합치지 않습니다.") }
+            if !v.run.active, m.mark != .nothing { apNote("누를 때만 합칩니다. 자동으로 합치지 않습니다.") }
             stepsContent(v)
         }
     }
@@ -9228,6 +9233,27 @@ struct APMergeSheet: View {
         }
     }
 
+    // 합칠 것 없음(규칙 apMergeMark .nothing, 디버거 5 고침) — 합칠 쪽 모두 이 실행의 커밋이 없다(실행 끝 가지 머리가 출발 때와 같음).
+    // 단계의 "받는 가지에 없는 커밋"은 출발 가지에만 있던 커밋이라 합치기를 권하지 않고, 버리기(가지 정리)를 주 단추로 둔다
+    private func nothingCard(_ v: APMergeView) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Text(Image(systemName: "tray")).boardFont(APType.heading, weight: .bold).foregroundStyle(APColor.muted)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("합칠 것 없음").boardFont(APType.heading, weight: .bold)
+                apNote((v.jira ? "이 실행은 스토리 가지에 합친 작업이 없습니다(스토리 가지 머리가 만든 때와 같음). "
+                               : "이 실행은 커밋을 남기지 않았습니다(가지 머리가 출발 때와 같음). ")
+                       + "합칠 것이 없으니 가지를 버려 정리합니다. 실행 기록과 보고서는 남습니다.")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 11).fill(APColor.muted.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(APColor.muted.opacity(0.30), lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("ap-merge-nothing")
+    }
+
     // 끝난 상태 한 장 — "dev 에 합침 · 11월 10일 16:02"·"버림 · …"(규칙 apMergeMark 의 글)
     private func doneCard(_ k: APMergeMark, at: Double?) -> some View {
         let gone = k == .discarded
@@ -9254,7 +9280,7 @@ struct APMergeSheet: View {
     @ViewBuilder private func stepsContent(_ v: APMergeView) -> some View {
         if v.jira {
             ForEach(v.stories) { s in storyBox(v, s) }
-            if v.withAutopilot { stepsBox(v, title: "스토리 없는 할 일 · 자율주행 가지", steps: m.autopilotSteps(v)); discardBox(v) }
+            if v.withAutopilot { stepsBox(v, title: "스토리 없는 할 일 · 자율주행 가지", steps: m.autopilotSteps(v)); discardBox(v, main: v.emptySources.contains("autopilot")) }
             else { unusedAutopilot(v) }
             let ps = m.promoteSteps(v)
             if !ps.isEmpty {
@@ -9264,7 +9290,7 @@ struct APMergeSheet: View {
             }
         } else {
             stepsBox(v, title: nil, steps: m.autopilotSteps(v) + m.promoteSteps(v))
-            discardBox(v)
+            discardBox(v, main: v.emptySources.contains("autopilot"))
         }
     }
 
@@ -9355,6 +9381,9 @@ struct APMergeSheet: View {
         if let a = st.after { info.append("\(a) 에 합친 뒤에만") }
         let planCovers = ps.contains { ["conflict", "error", "nosrc"].contains($0.plan?.state ?? "") || $0.plan?.wtDirty == true }
         let orderWait = !m.afterDone(st)
+        // 이 실행의 커밋이 없는 합칠 쪽(디버거 5 고침) — 받는 가지에 없는 커밋은 출발 가지에만 있던 것이라 합치기 단추를 두지 않는다
+        let empty = did == nil && v.emptySources.contains(st.source)
+        if empty, let i = info.firstIndex(where: { $0.hasPrefix("\(st.into) 에 없는 커밋") }) { info[i] = "이 실행의 커밋 없음" }
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(apCircled(st.num)).boardFont(APType.heading, weight: .bold).foregroundStyle(did != nil ? APColor.ok : (lock == nil ? Palette.accent : .secondary))
@@ -9384,6 +9413,12 @@ struct APMergeSheet: View {
                 let rows = m.doneRows(st)
                 apNote("\(d.at.map(apClock) ?? "?") 에 \(st.promote ? "올렸습니다" : "합쳤습니다") · "
                        + (many && rows.count > 1 ? rows.map { "\(($0.repo as NSString).lastPathComponent) \(howOf($0))" }.joined(separator: " · ") : howOf(d)), APColor.ok)
+            } else if empty {
+                Label("이 실행의 커밋이 없어 합칠 것이 없습니다", systemImage: "tray")
+                    .boardFont(APType.body, weight: .semibold).foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hint("실행 끝의 가지 머리가 출발 때와 같습니다. '\(st.into) 에 없는 커밋'은 출발 가지에만 있던 커밋이라 이 실행의 결과가 아닙니다. 가지는 버려 정리합니다")
+                    .accessibilityIdentifier("ap-merge-do-\(st.ax)")
             } else if lock == nil {
                 APMainButton(title: st.promote ? "\(st.into) 로 올리기" : "\(st.into) 에 합치기", help: "엔진 finish 로 \(st.into) 에 합칩니다", axid: "ap-merge-do-\(st.ax)") { m.press(st) }
             } else if let shown = shownLock ?? (planCovers ? nil : lock) {
@@ -9498,8 +9533,8 @@ struct APMergeSheet: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.03)))
     }
 
-    // ⑧ 버리기 — 어느 단계도 합치기 전에만, 화면 안 확인 뒤
-    private func discardBox(_ v: APMergeView) -> some View {
+    // ⑧ 버리기 — 어느 단계도 합치기 전에만, 화면 안 확인 뒤. main 이면(이 실행의 커밋이 없어 합칠 것이 없음, 디버거 5 고침) 버리기가 주 단추
+    private func discardBox(_ v: APMergeView, main: Bool = false) -> some View {
         let lock = m.discardLock("autopilot")
         let commits = v.repos.compactMap { m.spans["all|" + $0]?.commits }.reduce(0, +)
         // 자율주행 가지를 보드 밖에서 지웠다(저장소를 다 읽었고 어디에도 없음, 작업 트리도 없음) — 지울 것이 없어 버린 것으로만 적는다(5-3b ④)
@@ -9524,6 +9559,12 @@ struct APMergeSheet: View {
                 }
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 8).fill(APColor.fail.opacity(0.10)))
+            } else if main, lock == nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    APMainButton(title: "버리기(가지 정리)", icon: "trash", help: "이 실행의 커밋이 없어 합칠 것이 없습니다. 가지(따로 만든 작업 폴더에서 돌았으면 그 폴더도)를 지웁니다. 확인을 한 번 더 받습니다",
+                                 axid: "ap-merge-discard") { m.confirm = "discard" }
+                    apNote("이 실행의 커밋이 없어 버려도 잃는 것이 없습니다. 자율주행 가지\(v.run.mode == "worktree" ? "와 작업 폴더" : "")를 지우고, 실행 기록은 남습니다.")
+                }
             } else {
                 HStack(spacing: 8) {
                     APButton(title: "버리기", icon: "trash", role: .destructive, enabled: lock == nil, help: lock ?? "가지(따로 만든 작업 폴더에서 돌았으면 그 폴더도)를 지웁니다. 확인을 한 번 더 받습니다", axid: "ap-merge-discard") { m.confirm = "discard" }
