@@ -60,6 +60,8 @@ public protocol APReviveWorld {
     func waitEngine(_ dir: String) -> Bool                   // 올린 뒤 엔진이 잠금을 쥘 때까지 잠깐 기다린다(떴으면 true)
     // 이 실행의 같은 경로 자리를 읽기만 하는 자리 표로 본다(규칙 apClaimPaths, 2차 최종 검토 G1) — 다른 살아 있는 실행이 쥐었으면 busy
     func claimCheck(_ dir: String) -> APClaimResult
+    // 꺼진 동안 남은 중단 요청이 있는가(control.json 의 새 요청이 stop, 2차 최종 검토 2 N2) — 읽기만 한다(엔진이 받으며 지운다)
+    func stopAsked(_ dir: String) -> Bool
 }
 
 // MARK: - 다시 띄우기
@@ -133,8 +135,11 @@ public func apRevive(dir: String, flagDev: Bool, roots: (installed: String, dev:
         }
     }
     // 같은 경로를 다른 살아 있는 실행이 쥐었으면 올리지 않는다(2차 최종 검토 G1) — 엔진이 꺼진 동안 다른 출발이 이 실행의 자리를 치우고 같은 경로에서 돌 수 있다.
-    // 올리면 두 엔진이 같은 작업 트리에서 돈다(다시 뜬 엔진도 apReclaimPaths 로 물러나지만, 보드에서는 올리기 전에 까닭을 보인다)
-    if case .busy(let other, let path, _) = world.claimCheck(dir) {
+    // 올리면 두 엔진이 같은 작업 트리에서 돈다(다시 뜬 엔진도 apReclaimPaths 로 물러나지만, 보드에서는 올리기 전에 까닭을 보인다).
+    // 다만 남은 중단 요청이 있으면 올린다(2차 최종 검토 2 N2): 다시 뜬 엔진은 다시 잡기·물러나기 전에 중단을 받아 끝내고, 그 실행이 도는 동안은 작업 트리를
+    // 건드리지 않는다(apEndTouch). 올리지 않으면 그 실행이 끝날 때까지 이 실행을 끝낼 길이 없다
+    let stopAsked = world.stopAsked(dir)
+    if case .busy(let other, let path, _) = world.claimCheck(dir), !stopAsked {
         let shown = path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path)
         return APRevive(.refused, "같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown)) 다시 띄우지 않았습니다. 같은 작업 트리에서 엔진 둘이 돌지 않게 합니다.",
                         fix: "그 실행이 끝난 뒤 다시 누릅니다.")
@@ -145,7 +150,11 @@ public func apRevive(dir: String, flagDev: Bool, roots: (installed: String, dev:
         return APRevive(.refused, "launchctl bootstrap 이 실패했습니다(코드 \(b.code)\(out.isEmpty ? "" : ": " + String(out.prefix(200)))).",
                         fix: "잠시 뒤 다시 누릅니다. 계속 실패하면 실행 폴더의 engine.log 를 봅니다.")
     }
+    // 다시 뜬 엔진이 같은 경로 자리를 다시 잡지 못하면 일시정지로 두거나 물러난다(apReclaimPaths) — "잇습니다" 로 장담하지 않는다(2차 최종 검토 2 N2)
+    if stopAsked {
+        return APRevive(.revived, world.waitEngine(dir) ? "엔진을 다시 띄웠습니다. 남은 중단 요청을 먼저 받아 실행을 끝냅니다." : "launchd 에 다시 올렸습니다. 엔진이 곧 떠서 남은 중단 요청을 받아 실행을 끝냅니다.")
+    }
     return world.waitEngine(dir)
-        ? APRevive(.revived, "엔진을 다시 띄웠습니다. 상태 파일에서 잇고, 꺼진 동안 남은 요청(중단·일시정지 등)을 먼저 받습니다.")
-        : APRevive(.revived, "launchd 에 다시 올렸습니다. 엔진이 곧 떠서 잇습니다.")
+        ? APRevive(.revived, "엔진을 다시 띄웠습니다. 꺼진 동안 남은 요청(중단·일시정지 등)을 먼저 받고, 같은 경로 자리를 다시 잡은 뒤 상태 파일에서 잇습니다(잡지 못하면 일시정지로 두고 까닭을 남깁니다).")
+        : APRevive(.revived, "launchd 에 다시 올렸습니다. 엔진이 곧 떠서 같은 경로 자리를 다시 잡은 뒤 잇습니다(잡지 못하면 일시정지로 두고 까닭을 남깁니다).")
 }

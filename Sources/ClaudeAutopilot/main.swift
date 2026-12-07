@@ -826,11 +826,12 @@ func harnessSnapshot(_ folders: [String], to dir: String) -> [String: Any] {
 }
 
 // 끝에: 출발 때 없던 빈 .claude/.cc-writes 와 그것만 들어 있던 .claude 를 치우고, 다시 재어 출발 때와 견준다(사본·지문은 manifest 만 읽는다 — 고정 설정 없이도 된다)
-func harnessCheck(manifestDir dir: String) -> [String: Any]? {
+// clean: 출발 때 없던 빈 임시 자리를 치운다 — 끝 정리가 작업 트리를 건드리지 않을 때(apEndTouch 의 keep, 2차 최종 검토 2 N2)는 재기만 한다
+func harnessCheck(manifestDir dir: String, clean: Bool = true) -> [String: Any]? {
     guard let m = readJSON(dir + "/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
     let hadClaude = Set(m["claude_dirs"] as? [String] ?? []), hadCC = Set(m["cc_writes"] as? [String] ?? [])
     var cleaned: [String] = []
-    for cc in scanHarness(folders).ccWrites where !hadCC.contains(cc) && (try? fm.contentsOfDirectory(atPath: cc))?.isEmpty == true {
+    for cc in scanHarness(folders).ccWrites where clean && !hadCC.contains(cc) && (try? fm.contentsOfDirectory(atPath: cc))?.isEmpty == true {
         guard rmdir(cc) == 0 else { continue }
         cleaned.append(cc)
         let parent = (cc as NSString).deletingLastPathComponent
@@ -1544,11 +1545,14 @@ func claimPathsOf(_ f: [String: Any]) -> [String] {
     let repoList = (f["repos"] as? [String] ?? []).map(canonical)
     return repoList + unitCwds.filter { c in !repoList.contains { c == $0 || c.hasPrefix($0 + "/") } }
 }
-// 출발 전 확인용 — 자리 표를 읽기만 하고 바꿈은 버린다
+// 출발 전 확인용 — 자리 표를 읽기만 하고 바꿈은 버린다. strict: 읽지 못하면(열기·표·읽는 중 오류) 빈 표 대신 던진다 — 다시 뜬 엔진이
+// 자리를 다시 잡지 못했을 때 겹치는지 보는 확인과 끝 정리가 작업 트리를 건드릴지 볼 때(2차 최종 검토 2 N2: 모르면 모름). 저장소 파일이 없으면 둘 다 빈 표
 struct ReadOnlyClaimBook: APClaimBook {
     let path: String
+    var strict = false
     func update(_ body: ([APClaim]) -> (put: [APClaim], drop: [String])) throws {
-        let rows = readOnlyRows(path, "SELECT key, path, run_id, run_dir, label, pid, claimed FROM path_claims").map { r -> APClaim in
+        let sql = "SELECT key, path, run_id, run_dir, label, pid, claimed FROM path_claims"
+        let rows = (strict ? try readOnlyRowsChecked(path, sql) : readOnlyRows(path, sql)).map { r -> APClaim in
             APClaim(key: r[0] as? String ?? "", path: r[1] as? String ?? "", run: r[2] as? String ?? "", runDir: r[3] as? String ?? "",
                     label: r[4] as? String ?? "", pid: inum(r[5]).map(Int32.init), claimed: num(r[6]) ?? 0)
         }
@@ -1558,17 +1562,26 @@ struct ReadOnlyClaimBook: APClaimBook {
 
 // 기록 저장소를 읽기만 하는 질의(status) — 파일이 없거나 판이 낮아 표가 없으면 빈 목록
 func readOnlyRows(_ path: String, _ sql: String, _ args: [String] = []) -> [[Any?]] {
+    (try? readOnlyRowsChecked(path, sql, args, partial: true)) ?? []
+}
+// 같은 질의를 읽지 못하면 던지는 꼴(파일이 없으면 빈 목록). partial: 읽는 중 오류가 나면 그때까지 읽은 줄을 돌려준다(readOnlyRows 의 옛 동작)
+func readOnlyRowsChecked(_ path: String, _ sql: String, _ args: [String] = [], partial: Bool = false) throws -> [[Any?]] {
     guard fm.fileExists(atPath: path) else { return [] }
     var db: OpaquePointer?
-    guard sqlite3_open_v2("file:" + path + "?mode=ro", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { sqlite3_close_v2(db); return [] }
+    guard sqlite3_open_v2("file:" + path + "?mode=ro", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else {
+        let m = db.map { String(cString: sqlite3_errmsg($0)) } ?? "?"
+        sqlite3_close_v2(db)
+        throw DBError(description: "읽기 전용으로 열지 못함(\(m))")
+    }
     defer { sqlite3_close_v2(db) }
     sqlite3_busy_timeout(db, 2000)
     var st: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
+    guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { throw DBError(description: String(cString: sqlite3_errmsg(db))) }
     defer { sqlite3_finalize(st) }
     for (i, a) in args.enumerated() { sqlite3_bind_text(st, Int32(i + 1), a, -1, SQLITE_TRANSIENT_) }
     var out: [[Any?]] = []
-    while sqlite3_step(st) == SQLITE_ROW {
+    var rc = sqlite3_step(st)
+    while rc == SQLITE_ROW {
         out.append((0..<sqlite3_column_count(st)).map { c -> Any? in
             switch sqlite3_column_type(st, c) {
             case SQLITE_INTEGER: return Int(sqlite3_column_int64(st, c))
@@ -1577,7 +1590,9 @@ func readOnlyRows(_ path: String, _ sql: String, _ args: [String] = []) -> [[Any
             default: return nil
             }
         })
+        rc = sqlite3_step(st)
     }
+    guard rc == SQLITE_DONE || partial else { throw DBError(description: String(cString: sqlite3_errmsg(db))) }
     return out
 }
 
@@ -2442,7 +2457,16 @@ final class Engine {
                 let o = apControlOutcome(a, mode: .takenOver)
                 if let t = o.text { event("board", t) }
                 switch o.step {
-                case .giveback: if giveBack() { return }
+                case .giveback:
+                    // 같은 경로 자리를 쥐지 못한 채 다시 떴으면(holdClaim) 다시 잡을 때만 돌려받는다(2차 최종 검토 2 N2) — 까닭은 돌려주지 못한 까닭 자리에
+                    if !claimHeld, let why = retryClaim() {
+                        var t = run["takeover"] as? [String: Any] ?? [:]
+                        t["refused"] = ["at": r3(now()), "blocks": [why], "cards": [] as [Any]] as [String: Any]
+                        run["takeover"] = t; saveRun()
+                        event("board", "자율주행에 돌려주지 않았습니다: " + why)
+                        continue
+                    }
+                    if giveBack() { return }
                 case .stop: stopRun()
                 case .restart: if askRestart(paused: true) { restartStop() }
                 default: break
@@ -2575,10 +2599,19 @@ final class Engine {
             let n = num(run["unit"]).map(Int.init)
             if let n, n >= 1, n <= total { killLeftovers(n) }
             // 같은 경로 자리를 다시 잡는다(2026-12-07 2차 최종 검토 G1, 규칙 apReclaimPaths): 엔진이 꺼진 동안 다른 출발이 이 실행의 자리를 치우고 같은 경로에서
-            // 돌고 있으면, claude·판정·끝 정리(가지 되돌리기 — 아래 세 번 오류 끝도)를 하기 전에 일시정지로 두고 자기 LaunchAgent 를 내리고 끝난다
-            if case .standDown(let why) = apReclaimPaths(run: id, runDir: dir, label: run["launchd_label"] as? String ?? "", paths: claimPathsOf(cfg), home: home,
-                                                         book: EngineClaimBook(path: recordsPath(dev: isDev)), probe: EngineClaimProbe(), clock: EngineClock()) {
-                standDown(why)
+            // 돌고 있으면, claude·판정·끝 정리(가지 되돌리기 — 아래 세 번 오류 끝도)를 하기 전에 일시정지로 두고 자기 LaunchAgent 를 내리고 끝난다.
+            // 2차 최종 검토 2 N2(규칙 apReviveStep): 꺼진 동안 남은 중단은 물러나거나 일시정지로 두기 전에 받아 끝낸다(끝 정리가 작업 트리를 건드릴지는 apEndTouch —
+            // 자리를 쥐지 못했으면 읽기만 하는 자리 표로 다시 봄). 표를 쓰지 못하면(판이 새로운 저장소 등) 물러나지 않고 엔진은 산 채 일시정지로 둔다(holdClaim)
+            let rc = reclaim()
+            if case .held = rc { claimHeld = true }
+            switch apReviveStep(rc, stopAsked: peekStop()) {
+            case .stop:
+                _ = readControl()
+                event("engine", "엔진이 다시 떴습니다. 꺼진 동안 남은 중단 요청을 먼저 받습니다.")
+                stopRun()
+            case .standDown(let why): standDown(why)
+            case .hold(let why): holdClaim(why)
+            case .go: break
             }
             if recent >= 3 {
                 // 꺼진 동안 남은 중단 요청이 있으면 오류가 아니라 중단으로 끝낸다(2차 최종 검토 revive ④: 엔진이 꺼진 실행의 중단은 요청을 남기고 다시 띄운다)
@@ -2600,6 +2633,7 @@ final class Engine {
         writePlugin()
         run["engine_pid"] = Int(getpid())
         if first {
+            claimHeld = true   // 출발(start)이 같은 경로 자리를 잡고 이 엔진을 올렸다
             run["started"] = r3(t)
             event("engine", "자율주행을 시작합니다. 단위 \(total)개를 차례로 합니다(모델 \(model)).")
             if let ins = instruction {
@@ -2630,6 +2664,8 @@ final class Engine {
             }
             setState("running", "단위를 시작하는 중입니다.")
             record("출발")
+        } else if !claimHeld {
+            saveRun()   // 같은 경로 자리를 다시 잡지 못해 일시정지로 둠(holdClaim 이 까닭을 남겼다) — 재개하면 다시 잡고 잇는다
         } else if prev == "paused" {
             event("engine", "엔진이 다시 떴습니다. 사람이 일시정지한 실행이라 그대로 쉽니다.")
             saveRun()
@@ -2748,8 +2784,14 @@ final class Engine {
     // 차례(설계 4장 시작과 끝): 하네스 끝 검사·빈 자리 치우기 → 가지 끝 머리 → 기록 저장소 → 출발 때 가지로 되돌리기 → 한 번 더 기록 → wrapped.
     // 되돌리기가 맨 뒤인 것은 switch 가 하네스 파일을 바꿔 "하네스가 바뀜"으로 잡히지 않게. 정리 중 끊겨 다시 돌아도 이미 한 단계는 건너뛴다
     func wrapUp() {
+        // 끝 정리가 작업 트리를 건드려도 되는가(2차 최종 검토 2 N2, 규칙 apEndTouch) — 같은 경로 자리를 쥐지 못한 채 끝내면(다시 잡지 못한 일시정지에서 중단·
+        // 끝난 뒤 다시 떠 정리만·고정 설정이 달라 오류) 읽기만 하는 자리 표로 다시 보고, 다른 살아 있는 실행이 겹치거나 모르면 가지 되돌리기·남은 변경 보관·
+        // 빈 임시 자리 치우기를 건너뛴다(G1: 끝 정리가 다른 실행의 작업 트리에서 돌면 안 된다)
+        let touch = endTouch()
+        if case .keep(let why) = touch { event("engine", "끝 정리: " + why) }
+        let mayTouch = touch == .touch
         if var h = run["harness"] as? [String: Any], h["checked"] == nil {
-            if let c = harnessCheck(manifestDir: enginePrivate + "/harness") {
+            if let c = harnessCheck(manifestDir: enginePrivate + "/harness", clean: mayTouch) {
                 for (k, v) in c { h[k] = v }
                 run["harness"] = h
                 let changed = c["changed"] as? [[String: Any]] ?? []
@@ -2769,8 +2811,8 @@ final class Engine {
             }
         }
         if !repos.isEmpty, br["end"] == nil {
-            // 마지막 단위가 읽기 전용 자리에 남긴 변경 — 보관해야 원래 작업 트리를 출발 때 가지로 되돌릴 수 있다
-            stashReadOnly(unit: apStashUnit(statuses: queue.map { $0["status"] as? String ?? "pending" }, before: nil))
+            // 마지막 단위가 읽기 전용 자리에 남긴 변경 — 보관해야 원래 작업 트리를 출발 때 가지로 되돌릴 수 있다(건드리지 않는 끝이면 보관하지 않음)
+            if mayTouch { stashReadOnly(unit: apStashUnit(statuses: queue.map { $0["status"] as? String ?? "pending" }, before: nil)) }
             let st = br["stashed"] as? [[String: Any]] ?? []
             if !st.isEmpty {
                 let where_ = Set(st.map { "\(repoName($0["repo"] as? String ?? "")) \($0["branch"] ?? "")" }).sorted()
@@ -2780,7 +2822,7 @@ final class Engine {
         }
         saveRun()
         record("끝")
-        if restoreBranches() { record("되돌린 뒤") }
+        if mayTouch, restoreBranches() { record("되돌린 뒤") }
         // 끝난 단위 가운데 보고서가 빠진 것도 실행 보고서와 함께 다시 그린다(다듬기 ⑬-2 ④, 모델 0)
         let miss = missingUnitReports()
         let rep = drawReports(miss)
@@ -2878,6 +2920,63 @@ final class Engine {
         exit(0)   // launchd 에서 돌지 않았거나(손으로 run) 이미 내려간 경우
     }
 
+    // MARK: 같은 경로 자리를 쥐었는가(G1·2차 최종 검토 2 N2)
+
+    // 이 엔진이 같은 경로 자리를 쥐었다 — 첫 시작(출발이 잡음)이거나 다시 뜬 뒤 다시 잡았을 때만 참. 거짓이면 일을 잇지 않고(holdClaim), 끝 정리는
+    // 작업 트리를 건드리기 전에 읽기만 하는 자리 표로 다시 본다(endTouch). 끝난 뒤 다시 떠 정리만 하는 엔진·고정 설정이 달라 멈추는 엔진도 거짓
+    var claimHeld = false
+    // 다시 잡기(규칙 apReclaimPaths) — 쓰는 자리 표가 실패하면 읽기만 하는 자리 표(읽지 못하면 던지는 꼴)로 다시 본다
+    func reclaim() -> APReclaim {
+        apReclaimPaths(run: id, runDir: dir, label: run["launchd_label"] as? String ?? "", paths: claimPathsOf(cfg), home: home,
+                       book: EngineClaimBook(path: recordsPath(dev: isDev)), readOnly: ReadOnlyClaimBook(path: recordsPath(dev: isDev), strict: true),
+                       probe: EngineClaimProbe(), clock: EngineClock())
+    }
+    // 끝 정리가 작업 트리를 건드려도 되는가(규칙 apEndTouch). 경로는 고정 설정의 자리와 run.json 의 저장소(고정 설정을 못 읽은 오류 끝에도 있게)
+    func endTouch() -> APEndTouch {
+        if claimHeld { return .touch }
+        let paths = Array(Set(claimPathsOf(cfg) + repos.map(canonical))).sorted()
+        let check = apClaimPaths(run: id, runDir: dir, label: "", pid: nil, paths: paths, home: home,
+                                 book: ReadOnlyClaimBook(path: recordsPath(dev: isDev), strict: true), probe: EngineClaimProbe(), clock: EngineClock())
+        return apEndTouch(check, home: home)
+    }
+    // 꺼진 동안 남은 중단 요청이 있는가(지우지 않고 본다 — 받는 것은 readControl)
+    func peekStop() -> Bool { controlStopPending(dir, seen: num(run["control_seen"])) }
+    // 같은 경로 자리를 다시 잡지 못해(표를 쓰지 못함) 일시정지로 둔다(규칙 apReclaimPaths 의 hold) — 엔진은 산 채(LaunchAgent 그대로) 보드의 중단·멈추고
+    // 다시 출발은 바로 받고, 재개·직접 하기·돌려주기는 자리를 다시 잡을 때만 한다(retryClaim). 물러나 LaunchAgent 를 내리면 보드의 중단이 엔진 다시 띄우기를
+    // 거쳐야 하고, 다시 뜬 엔진이 또 같은 실패로 물러나 끝낼 길이 없었다. 하던 단위는 다시 떠서 잇는 글로, 직접 하는 중이면 그대로. 까닭은 진행 기록·
+    // run.json reason·claim_hold
+    func holdClaim(_ why: String) {
+        claimHeld = false
+        run["claim_hold"] = ["at": r3(now()), "why": why] as [String: Any]
+        event("engine", why)
+        if state == apTakenOverState {
+            saveRun()
+        } else {
+            if let n = runningUnit {
+                var u = loadUnit(n)
+                if u["phase"] as? String == "model" { u["next_message"] = msgRestart; saveUnit(n, u) }
+            }
+            setState("paused", why)
+        }
+        releaseSlot()
+    }
+    // 자리를 쥐지 못한 실행을 잇기 전에 다시 잡는다 — 잡으면 nil, 아니면 까닭(다른 살아 있는 실행이 쥐었으면 여기서 물러남)
+    func retryClaim() -> String? {
+        switch reclaim() {
+        case .held:
+            claimHeld = true
+            run["claim_hold"] = nil
+            event("engine", "같은 경로 자리를 다시 잡았습니다.")
+            saveRun()
+            return nil
+        case .standDown(let why): standDown(why)
+        case .hold(let why, _):
+            run["claim_hold"] = ["at": r3(now()), "why": why] as [String: Any]
+            saveRun()
+            return why
+        }
+    }
+
     func launchdLabelFromEnv() -> String? {
         guard let l = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"], l.hasPrefix("com.claude.board"), l.contains(".autopilot.") else { return nil }
         return l
@@ -2893,12 +2992,19 @@ final class Engine {
                 if let t = o.text { event("board", t) }
                 switch o.step {
                 case .resume:
+                    // 같은 경로 자리를 쥐지 못한 실행은 다시 잡을 때만 잇는다(2차 최종 검토 2 N2)
+                    if !claimHeld, let why = retryClaim() {
+                        event("board", "재개하지 않았습니다. " + why)
+                        setState("paused", why)
+                        continue
+                    }
                     if (run["takeover"] as? [String: Any])?["blocked"] != nil { run["takeover"] = nil }   // 이어받지 못한 표지는 재개하면 지운다
                     setState("running", "재개했습니다.")
                     return
                 case .stop: stopRun()
                 case .restart: if askRestart(paused: true) { restartStop() }   // 도는 단위가 없는 일시정지만 바로 멈춘다
-                case .takeover:   // 일시정지 → 보드 탭에서 이어 열기(설계 6장 8단계)
+                case .takeover:   // 일시정지 → 보드 탭에서 이어 열기(설계 6장 8단계). 같은 경로 자리를 쥐지 못했으면 다시 잡을 때만(N2)
+                    if !claimHeld, let why = retryClaim() { event("board", "터미널로 이어받기를 넘깁니다. " + why); continue }
                     if let why = takeoverBlock() { event("board", "터미널로 이어받기를 넘깁니다: \(why).") } else { takeOver(); return }
                 case .pause, .giveback, .none: break
                 }
@@ -5347,6 +5453,17 @@ func cmdRevive(_ args: [String]) -> Never {
     exit(x.ok ? 0 : 1)
 }
 
+// 실행 폴더 control.json 에 아직 받지 않은 중단 요청이 있는가 — 지우지 않고 본다(2차 최종 검토 2 N2). 다시 뜬 엔진의 첫걸음(남은 중단을 자리 다시 잡기·
+// 물러나기보다 먼저)과 revive(같은 경로를 다른 실행이 쥐었어도 중단이 남았으면 올림)가 함께 쓴다. 새 요청인지는 엔진 readControl 과 같은 규칙 apControlNew
+func controlStopPending(_ dir: String, seen: Double?) -> Bool {
+    let p = dir + "/control.json"
+    var st = stat()
+    guard lstat(p, &st) == 0, st.st_mode & S_IFMT == S_IFREG, let d = plainFile(p) else { return false }
+    let m = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
+    guard let (a, _) = apControlNew(try? JSONSerialization.jsonObject(with: d), mtime: m, seen: seen) else { return false }
+    return apControlOutcome(a, mode: .running).step == .stop
+}
+
 // 엔진 다시 띄우기의 진짜 어댑터(규칙 포트 APReviveWorld) — 파일은 바로 가기를 따라가지 않고, plist 는 이 사용자의 보통 파일만 읽는다
 // revive ①(2차 최종 검토): 엔진 확인은 잠금을 1ms 안에 놓고, 막 뜬 엔진은 잠금을 2초까지 다시 해 본다(cmdRun) — 둘이 겹쳐도 엔진이 그냥 끝나지 않는다
 struct EngineReviveWorld: APReviveWorld {
@@ -5387,6 +5504,8 @@ struct EngineReviveWorld: APReviveWorld {
         return apClaimPaths(run: (dir as NSString).lastPathComponent, runDir: dir, label: "", pid: nil, paths: claimPathsOf(f), home: home,
                             book: ReadOnlyClaimBook(path: recordsPath(dev: dev)), probe: EngineClaimProbe(), clock: EngineClock())
     }
+    // 남은 중단 요청(2차 최종 검토 2 N2) — run.json 의 받은 때(control_seen)보다 새 control.json 이 stop 인가. 읽기만 한다
+    func stopAsked(_ dir: String) -> Bool { controlStopPending(dir, seen: runFile(dir).flatMap { num($0["control_seen"]) }) }
     func waitEngine(_ dir: String) -> Bool {
         for _ in 0..<40 {   // 10초까지(launchd 가 띄우고 엔진이 잠금을 쥐기까지 보통 1초 안)
             if engineHolds(dir) { return true }

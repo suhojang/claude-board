@@ -22,6 +22,7 @@ private final class FakeRevive: APReviveWorld, @unchecked Sendable {
     var boot: (code: Int32, out: String) = (0, "")
     var up = true
     var claim: APClaimResult = .ok(cleared: [])
+    var stop = false
     var booted: [String] = []
     init(run: [String: Any]?) { self.run = run }
     func runFile(_ dir: String) -> [String: Any]? { run }
@@ -33,6 +34,7 @@ private final class FakeRevive: APReviveWorld, @unchecked Sendable {
     func bootstrap(_ plist: String) -> (code: Int32, out: String) { booted.append(plist); return boot }
     func waitEngine(_ dir: String) -> Bool { up }
     func claimCheck(_ dir: String) -> APClaimResult { claim }
+    func stopAsked(_ dir: String) -> Bool { stop }
 }
 
 private func runJSON(_ dir: String, state: String = "running", dev: Bool = true, label: String? = nil) -> [String: Any] {
@@ -116,6 +118,14 @@ private let reviveRows: [ReviveRow] = [
           outcome: .refused, has: "같은 경로에서 다른 자율주행이 돌고 있어(zz-ap-b, ~/w/toy)", booted: false),
     .init(note: "G1: 남은 자리만 있으면(치울 수 있는 자리) 그대로 올림 — 다시 뜬 엔진이 자리를 다시 잡는다", dir: devDir, flagDev: true,
           setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .ok(cleared: ["zz-ap-dead"]) }, outcome: .revived, has: "다시 띄웠습니다", booted: true),
+    // 2차 최종 검토 2 N2: 같은 경로를 다른 실행이 쥐었어도 남은 중단 요청이 있으면 올린다 — 다시 뜬 엔진이 작업 트리를 건드리지 않고 끝낸다
+    .init(note: "N2: 같은 경로를 다른 살아 있는 실행이 쥐었어도 남은 중단 요청이 있으면 올림(엔진이 중단을 받아 끝냄)", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.claim = .busy(run: "zz-ap-b", path: home + "/w/toy", mine: home + "/w/toy"); $0.f.stop = true },
+          outcome: .revived, has: "남은 중단 요청을 먼저 받아 실행을 끝냅니다", booted: true),
+    .init(note: "N2: 남은 중단 요청이 있고 엔진이 아직 잠금을 쥐지 않음", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)); $0.f.stop = true; $0.f.up = false }, outcome: .revived, has: "곧 떠서 남은 중단 요청을 받아", booted: true),
+    .init(note: "N2: 다시 띄운 글은 잇는다고 장담하지 않음(자리를 잡지 못하면 일시정지로 둠)", dir: devDir, flagDev: true,
+          setup: { $0.f.plist = .found(goodJob(devDir)) }, outcome: .revived, has: "잡지 못하면 일시정지로 두고 까닭을 남깁니다", booted: true),
     // 2차 최종 검토 revive ⑥: 빠진 반례
     .init(note: "⑥ Program 칸을 더한 plist(launchd 는 ProgramArguments[0] 보다 Program 을 먼저 씀)", dir: devDir, flagDev: true,
           setup: { var j = goodJob(devDir); j["Program"] = "/tmp/evil"; $0.f.plist = .found(j) }, outcome: .refused, has: "Program 칸", booted: false),
