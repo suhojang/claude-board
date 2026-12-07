@@ -528,7 +528,17 @@ private let gitReadRows: [GitReadRow] = [
     .init(note: "시간 넘음: 작업 폴더의 FIFO(.gitignore)를 git status 가 열고 멈춤 → 끊고 모름(빈 것으로 보지 않음)",
           status: .timedOut, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
     .init(note: "시간 넘음: 중첩 폴더 .git/HEAD 가 FIFO → 모름", status: .timedOut, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
-    .init(note: "띄우지 못함 → 모름", status: .failed, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
+    .init(note: "띄우지 못함·기다리지 못함(waitpid ECHILD, 3차 사소함) → 모름", status: .failed, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
+    .init(note: "3차 사소함: 읽지 못한 폴더(chmod 000)는 status 가 경고를 표준 오류로만 내고 0 으로 끝남(git 2.50 실측) → 깨끗이 아니라 모름",
+          status: .done(code: 0, out: "", err: "warning: could not open directory 'secret/': Permission denied\n"), count: .done(code: 0, out: "0"),
+          dirty: nil, commits: 0, want: .unknown),
+    .init(note: "3차 사소함: 표준 오류가 있으면 출력에 변경이 있어도 모름(다 읽었는지 모름)",
+          status: .done(code: 0, out: "?? new.txt\n", err: "warning: could not open directory 'secret/': Permission denied\n"), count: .done(code: 0, out: "0"),
+          dirty: nil, commits: 0, want: .unknown),
+    .init(note: "3차 사소함: 표준 오류가 빈칸·줄바꿈뿐이면 그대로", status: .done(code: 0, out: "", err: "\n"), count: .done(code: 0, out: "0", err: " "),
+          dirty: false, commits: 0, want: .empty),
+    .init(note: "3차 사소함: rev-list 가 0 으로 끝나도 표준 오류가 있으면 커밋 모름",
+          status: .done(code: 0, out: ""), count: .done(code: 0, out: "0\n", err: "warning: refname 'x' is ambiguous.\n"), dirty: false, commits: nil, want: .unknown),
     .init(note: "status 가 0 아닌 종료(끊긴 뒤 출력 일부가 남아도) → 모름", status: .done(code: 137, out: " M a.txt"), count: .done(code: 0, out: "0"),
           dirty: nil, commits: 0, want: .unknown),
     .init(note: "rev-list 시간 넘음 → 커밋 모름 → 모름", status: .done(code: 0, out: ""), count: .timedOut, dirty: false, commits: nil, want: .unknown),
@@ -539,7 +549,7 @@ private let gitReadRows: [GitReadRow] = [
 ]
 
 @Suite("자율주행 합칠 것 없음: 제한 시간을 둔 git 읽기") struct GitReadTests {
-    @Test("시간 넘음·띄우지 못함·0 아닌 종료는 모두 모름이고, 모르면 빈 것으로 보지 않는다", arguments: gitReadRows)
+    @Test("시간 넘음·띄우지 못함·0 아닌 종료·표준 오류는 모두 모름이고, 모르면 빈 것으로 보지 않는다", arguments: gitReadRows)
     func 표(_ r: GitReadRow) {
         #expect(apStatusDirty(r.status) == r.dirty)
         #expect(apRevCount(r.count) == r.commits)

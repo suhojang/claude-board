@@ -3264,16 +3264,19 @@ func apGit(_ args: [String], _ cwd: String, env: [String] = []) -> String? {
 // 중첩 폴더의 .git/HEAD)를 git 이 열면 쓰는 쪽이 올 때까지 끝나지 않는다(막는 git 설정은 없음, 실측). apGit 과 같은 보호·env 로 띄우되 새 process group 에서
 // 돌리고(posix_spawn, Foundation Process 는 group 을 정할 수 없다), seconds 가 지나면 그 group 을 SIGKILL 로 끝내고 timedOut — 부르는 쪽은 모름으로 둔다.
 // 작업 폴더는 git -C 로 넘긴다(앱 전체의 작업 폴더를 바꾸지 않게). 물려받는 fd 는 표준 입출력 셋뿐(POSIX_SPAWN_CLOEXEC_DEFAULT)
+// 2차 최종 검토 3 사소함: 표준 오류도 받는다 — 읽지 못한 폴더(chmod 000)에서 status 는 경고를 표준 오류로만 내고 0 으로 끝나므로, 규칙(apStatusDirty·
+// apRevCount)이 표준 오류가 있으면 모름으로 본다. 기다리기(waitpid)가 EINTR 아닌 까닭으로 실패하면(ECHILD 등, 종료 코드를 모름) failed
 func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], seconds: Double = apLiveGitSeconds) -> APGitRead {
-    var fds: [Int32] = [0, 0]
+    var fds: [Int32] = [0, 0], efds: [Int32] = [0, 0]
     guard pipe(&fds) == 0 else { return .failed }
-    let (rd, wr) = (fds[0], fds[1])
+    guard pipe(&efds) == 0 else { close(fds[0]); close(fds[1]); return .failed }
+    let (rd, wr) = (fds[0], fds[1]), (erd, ewr) = (efds[0], efds[1])
     var fa: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&fa)
     defer { posix_spawn_file_actions_destroy(&fa) }
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
     posix_spawn_file_actions_adddup2(&fa, wr, 1)
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+    posix_spawn_file_actions_adddup2(&fa, ewr, 2)
     var attr: posix_spawnattr_t?
     posix_spawnattr_init(&attr)
     defer { posix_spawnattr_destroy(&attr) }
@@ -3288,28 +3291,32 @@ func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], seconds: Do
     defer { cargv.forEach { free($0) }; cenv.forEach { free($0) } }
     var pid: pid_t = 0
     let rc = posix_spawn(&pid, "/usr/bin/git", &fa, &attr, cargv, cenv)
-    close(wr)
-    guard rc == 0, pid > 0 else { close(rd); return .failed }
-    // 읽기와 기다리기는 따로 스레드에서(출력이 파이프 크기를 넘어도 막히지 않게). 둘 다 끝나야 done
-    final class Box: @unchecked Sendable { var data = Data(); var status: Int32 = 0 }
+    close(wr); close(ewr)
+    guard rc == 0, pid > 0 else { close(rd); close(erd); return .failed }
+    // 읽기(표준 출력·표준 오류)와 기다리기는 따로 스레드에서(출력이 파이프 크기를 넘어도 막히지 않게). 셋 다 끝나야 done
+    final class Box: @unchecked Sendable { var data = Data(); var err = Data(); var status: Int32 = 0; var waited = false }
     let box = Box(), done = DispatchGroup()
-    done.enter()
-    DispatchQueue.global(qos: .utility).async {
-        var buf = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let n = read(rd, &buf, buf.count)
-            if n > 0 { box.data.append(buf, count: n); continue }
-            if n < 0, errno == EINTR { continue }
-            break
+    func drain(_ fd: Int32, _ put: @escaping @Sendable (UnsafePointer<UInt8>, Int) -> Void) {
+        done.enter()
+        DispatchQueue.global(qos: .utility).async {
+            var buf = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let n = read(fd, &buf, buf.count)
+                if n > 0 { buf.withUnsafeBufferPointer { put($0.baseAddress!, n) }; continue }
+                if n < 0, errno == EINTR { continue }
+                break
+            }
+            close(fd)
+            done.leave()
         }
-        close(rd)
-        done.leave()
     }
+    drain(rd) { box.data.append($0, count: $1) }
+    drain(erd) { box.err.append($0, count: $1) }
     done.enter()
     DispatchQueue.global(qos: .utility).async {
-        var st: Int32 = 0
-        while waitpid(pid, &st, 0) < 0, errno == EINTR {}
-        box.status = st
+        var st: Int32 = 0, r: pid_t
+        repeat { r = waitpid(pid, &st, 0) } while r < 0 && errno == EINTR
+        box.status = st; box.waited = r == pid
         done.leave()
     }
     if done.wait(timeout: .now() + seconds) == .timedOut {
@@ -3317,10 +3324,11 @@ func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], seconds: Do
         _ = done.wait(timeout: .now() + 2)   // 끝낸 뒤 거두기(group 밖으로 나간 자식이 파이프를 쥐면 읽기 스레드는 남는다 — 결과는 이미 모름)
         return .timedOut
     }
+    guard box.waited else { return .failed }   // 기다리지 못함(ECHILD 등) — 종료 코드를 모른다(st 처음 값 0 을 깨끗으로 읽지 않게)
     let st = box.status
     // WIFEXITED·WEXITSTATUS(매크로는 Swift 에 오지 않는다)
     let code: Int32 = (st & 0x7f) == 0 ? (st >> 8) & 0xff : 128 + (st & 0x7f)
-    return .done(code: code, out: String(decoding: box.data, as: UTF8.self))
+    return .done(code: code, out: String(decoding: box.data, as: UTF8.self), err: String(decoding: box.err, as: UTF8.self))
 }
 
 // 출발 준비 git 자리 확인의 진짜 어댑터(규칙 apPrepGitCheck, 다듬기 ⑬-1 ④) — 파일 시스템은 lstat 으로만(바로 가기를 따라가지 않음), git 설정은
@@ -3385,7 +3393,7 @@ struct APBoardPrepGit: APPrepGitWorld {
         // 제한 시간이 있으면 넘었을 때 실패(-1)로 — 색인을 읽지 못한 것과 같이 닫힌 쪽
         func run(_ args: [String]) -> (code: Int32, out: String) {
             guard let t = limit else { return apGitRun(args, top, env: pin) }
-            guard case .done(let c, let o) = apGitTimed(args, top, env: pin, seconds: t) else { return (-1, "") }
+            guard case .done(let c, let o, _) = apGitTimed(args, top, env: pin, seconds: t) else { return (-1, "") }
             return (c, o.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         let ls = run(["-c", "core.quotePath=false", "ls-files", "-s", "-z"])
@@ -9837,13 +9845,25 @@ struct APMergeSheet: View {
                     apNote("\(v.run.work) 가지가 이미 없습니다(보드 밖에서 지움). 버린 것으로 적으면 합치기 기다림이 닫힙니다.")
                 }
             } else if m.confirm == "discard" {
+                // 확인 상자를 연 채 다시 보기·닫았다 다시 열기를 하면 가지·작업 폴더를 다시 읽는다 — 읽는 동안은 앞 값(비운 커밋 수·변경)으로 글을 짓지 않고
+                // 지우기를 잠근다. 작업 폴더의 커밋하지 않은 변경을 모르면(시간 넘음·읽지 못함) 모른다고 적는다(2차 최종 검토 3 사소함)
+                let reading = m.reading || m.liveReading
+                let dirty: Bool? = v.sources.contains("autopilot") && !v.run.work.isEmpty ? m.live["autopilot"]?.dirty : false   // 읽는 합칠 쪽이 아니면 전처럼 적지 않음
                 VStack(alignment: .leading, spacing: 6) {
                     Text(v.run.mode == "worktree" ? "가지와 자율주행 작업 폴더를 지웁니다." : "가지를 지웁니다.").boardFont(APType.label, weight: .bold)
-                    apNote((v.repos.count > 1 ? "저장소 \(v.repos.count)개의 " : "") + "\(v.run.work) 가지의 커밋 \(commits)개" + (v.run.mode == "worktree" ? "와 작업 폴더가" : "가")
-                           + " 사라지고 되돌릴 수 없습니다. " + (m.live["autopilot"]?.dirty == true ? "작업 폴더의 커밋하지 않은 변경(추적하지 않는 파일 포함)도 함께 사라집니다. " : "")
-                           + (v.run.inPlace ? "원래 폴더는 이미 출발 때 가지로 돌아와 있습니다. " : "") + "실행 기록과 보고서는 지난 실행에 남습니다.")
+                    if reading {
+                        apNote("가지와 작업 폴더를 읽는 중입니다. 다 읽으면 사라질 커밋과 변경을 보이고 지우기를 누를 수 있습니다.")
+                            .accessibilityIdentifier("ap-merge-discard-reading")
+                    } else {
+                        apNote((v.repos.count > 1 ? "저장소 \(v.repos.count)개의 " : "") + "\(v.run.work) 가지의 커밋 \(commits)개" + (v.run.mode == "worktree" ? "와 작업 폴더가" : "가")
+                               + " 사라지고 되돌릴 수 없습니다. "
+                               + (dirty == true ? "작업 폴더의 커밋하지 않은 변경(추적하지 않는 파일 포함)도 함께 사라집니다. "
+                                  : dirty == nil ? "작업 폴더에 커밋하지 않은 변경(추적하지 않는 파일 포함)이 있는지 모릅니다. 있으면 함께 사라집니다. " : "")
+                               + (v.run.inPlace ? "원래 폴더는 이미 출발 때 가지로 돌아와 있습니다. " : "") + "실행 기록과 보고서는 지난 실행에 남습니다.")
+                    }
                     HStack(spacing: 6) {
-                        APButton(title: "지우기", role: .destructive, enabled: lock == nil, axid: "ap-merge-discard-yes") { m.discard(nil) }
+                        APButton(title: "지우기", role: .destructive, enabled: lock == nil && !reading, help: reading ? "가지와 작업 폴더를 읽는 중입니다" : "",
+                                 axid: "ap-merge-discard-yes") { m.discard(nil) }
                         APButton(title: "취소", axid: "ap-merge-discard-no") { m.confirm = nil }
                     }
                 }

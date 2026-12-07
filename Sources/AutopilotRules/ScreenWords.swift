@@ -213,10 +213,34 @@ func apScreenGuards(_ s: [Character], keep: [[Character]]) -> [APScreenGuard] {
         if s[i].isWhitespace || tokenStops.contains(s[i]) { i += 1; continue }
         var j = i
         while j < n, !s[j].isWhitespace, !tokenStops.contains(s[j]) { j += 1 }
-        if apScreenPathLike(Array(s[i..<j])) { out.append(APScreenGuard(lo: i, hi: j, path: true)) }
+        if apScreenPathLike(Array(s[i..<j])) { out.append(APScreenGuard(lo: i, hi: parenPathEnd(s, i, j) ?? j, path: true)) }
         i = j
     }
     return out
+}
+
+// 괄호 끝 칸의 빈칸 든 경로(2차 최종 검토 3 사소함): 엔진 글 "(실행 id, ~/work/결제 카드 2)"(같은 경로 자리의 물러남·끝 정리 글)처럼 ( 나 같은 줄의
+// 열린 괄호 안 , 바로 뒤에서 / 나 ~ 로 시작한 경로는, 그 뒤 같은 줄에 다른 ( , 없이 닫는 ) 가 오면 거기까지 경로로 본다(전에는 빈칸 뒤 조각의
+// "카드 2"·"판정 결과" 가 바뀌었다). 그 사이 낱말은 바꾸지 않는다(경로를 바꾸는 것보다 옛 낱말이 보이는 쪽이 낫다). 경로 끝 빈칸은 뺀다
+private func parenPathEnd(_ s: [Character], _ i: Int, _ j: Int) -> Int? {
+    guard s[i] == "/" || s[i] == "~" else { return nil }
+    var b = i - 1
+    while b >= 0, s[b] == " " { b -= 1 }
+    guard b >= 0, s[b] == "(" || s[b] == "," else { return nil }
+    if s[b] == "," {   // 같은 줄 앞에 닫히지 않은 ( 가 있어야 괄호 안
+        var k = b - 1, depth = 0, open = false
+        while k >= 0, s[k] != "\n" {
+            if s[k] == ")" { depth += 1 } else if s[k] == "(" { if depth == 0 { open = true; break }; depth -= 1 }
+            k -= 1
+        }
+        guard open else { return nil }
+    }
+    var e = j
+    while e < s.count, s[e] != "\n", s[e] != "(", s[e] != ",", s[e] != ")" { e += 1 }
+    guard e < s.count, s[e] == ")" else { return nil }
+    var hi = e
+    while hi > j, s[hi - 1] == " " { hi -= 1 }
+    return hi
 }
 
 // [a, b) 를 바꾸면 건너뛸 조각을 건드리는가 — 경로 조각을 통째로 품는 바꿈(표의 말에 그 경로가 든 것)만 지나간다
