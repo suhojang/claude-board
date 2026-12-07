@@ -6950,6 +6950,11 @@ struct APConfirm: View {
             if s.jira, ticketAttention { open.formUnion(["adv", "tickets"]) }
             if s.promotionEdited, !s.promotionProblems.isEmpty { open.insert("after") }
         }
+        .onChange(of: s.startError) { _, e in
+            // 출발하지 않았으면 고급(티켓 나무)을 펼친다 — 티켓 만들기 실패의 줄마다 까닭이 거기 있다(2차 검토 G5)
+            guard e != nil else { return }
+            withAnimation(foldSpring) { open.insert("adv"); if s.jira { open.insert("tickets") } }
+        }
     }
 
     private let nameW: CGFloat = 84   // 이름 칸 폭 — 요약 줄·설정 줄이 같은 폭
@@ -6969,7 +6974,30 @@ struct APConfirm: View {
                 } detail: { limitsDetail }
                 Divider().opacity(0.25)
                 sumRow("after", "끝나면", axid: "ap-sum-after", edit: "ap-promo-edit") { afterValue } detail: { afterDetail }
+                ticketWarning
             }
+        }
+    }
+
+    // 만들 티켓에 걸린 것(만들 수 없음·실패·확인 필요) — 고급의 티켓 나무가 접혀 있어도 요약에 늘 보인다(2차 검토 G5, 옛 출발 확인은 늘 펼친 나무)
+    @ViewBuilder private var ticketWarning: some View {
+        let left = s.jira ? apTicketsLeft(s.ticketPlan(s.chosen + s.heldByCards), s.ticketBook) : []
+        let bad = left.filter { [.failed, .uncertain].contains(s.ticketBook.entries[$0.id]?.state) }
+        if !left.isEmpty, s.ticketBlocker != nil || !bad.isEmpty {
+            Divider().opacity(0.25)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(s.ticketBlocker.map { "만들 티켓 \(left.count)개를 만들 수 없습니다: \($0)" }
+                        ?? "만들지 못한 티켓 \(bad.count)개(실패·확인 필요)가 있습니다. 출발을 다시 누르면 남은 것만 만듭니다",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .boardFont(APType.body, weight: .semibold).foregroundStyle(APColor.limit).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                APButton(title: "티켓 나무 보기", help: "고급의 만들 티켓 나무에서 티켓마다 까닭을 봅니다", axid: "ap-sum-tickets-open") {
+                    withAnimation(foldSpring) { open.formUnion(["adv", "tickets"]) }
+                }
+            }
+            .padding(.vertical, 10)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ap-sum-tickets")
         }
     }
 
@@ -7060,6 +7088,7 @@ struct APConfirm: View {
         apNote(s.mode == "worktree" ? "모델은 새 가지에만 커밋합니다. 원래 폴더와 기존 가지는 실행 중에도 마음대로 씁니다."
                : s.mode == "in_place" ? "원래 폴더를 새 가지로 바꿔 돕니다. 이유: " + s.modeReason
                : "엔진 확인을 마치지 못해 어디서 돌지 아직 모릅니다.", s.mode == "in_place" || s.mode.isEmpty ? APColor.limit : .secondary)
+        ForEach(devAheadWarnings, id: \.self) { w in apNote(w, APColor.limit).accessibilityIdentifier("ap-sum-devahead") }
         Text(s.root.replacingOccurrences(of: NSHomeDirectory(), with: "~")).boardFont(APType.monoSmall).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
     }
     @ViewBuilder private var whereDetail: some View {
@@ -7084,6 +7113,16 @@ struct APConfirm: View {
                 APChoice(title: "main 하나", on: s.topicLayout == "main", enabled: !s.rechecking && !s.starting, axid: "ap-layout-main") { s.setTopicLayout("main") }
             }
             apNote("보드가 만든 새 폴더라 출발 전에 가지 꼴을 바꿀 수 있습니다. 없는 가지는 빈 첫 커밋에 만들고(있는 가지는 지우지 않음) 출발 가지에서 자율주행 가지와 뼈대·시나리오 커밋을 다시 만듭니다(모델 0).")
+        }
+    }
+
+    // dev 를 출발 가지로 고른 저장소의 "dev 에만 있는 커밋" 경고 — 바꾸기를 펼치지 않아도 요약에 늘 보인다(2차 검토 G5, 옛 출발 확인은 늘 보임)
+    private var devAheadWarnings: [String] {
+        s.repos.compactMap { r in
+            let info = s.repoInfo[r] ?? APRepoInfo()
+            let roles = apBranchRoles(info.branches)
+            guard let chosen = s.bases[r], chosen == roles.dev, let live = roles.live, let n = info.devAhead, n > 0 else { return nil }
+            return (s.repos.count > 1 ? (r as NSString).lastPathComponent + ": " : "") + "\(chosen) 에만 있는 커밋 \(n)개가 \(live) 에 합칠 때 함께 갑니다. \(live) 를 출발 가지로 고르면 이 경고가 없어집니다."
         }
     }
 
@@ -7170,7 +7209,13 @@ struct APConfirm: View {
         if !s.promotion.isEmpty {
             apNote("합치는 순서 " + s.promotion.map(\.into).joined(separator: " → ") + " · 자동으로 합치지 않습니다")
         }
-        if s.promotionEdited, !s.promotionProblems.isEmpty { apNote("바꾼 합치는 순서에 고칠 것 \(s.promotionProblems.count)개", APColor.fail) }
+        // 합치는 순서의 고칠 것 — 바꾸지 않은 순서(프로젝트 설정·저장소 가지로 채움)의 것도 요약에 늘 보인다(2차 검토 G5, 옛 출발 확인은 늘 보임)
+        let probs = s.promotionProblems
+        if !probs.isEmpty {
+            apNote((s.promotionEdited ? "바꾼 합치는 순서에 고칠 것 \(probs.count)개: " : "합치는 순서에 볼 것 \(probs.count)개: ") + probs[0] + (probs.count > 1 ? " 외 \(probs.count - 1)개" : ""),
+                   s.promotionEdited ? APColor.fail : APColor.limit)
+                .accessibilityIdentifier("ap-sum-promo-problems")
+        }
     }
     @ViewBuilder private var afterDetail: some View {
         let nums = ["①", "②", "③", "④", "⑤"]
