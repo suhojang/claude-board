@@ -149,15 +149,21 @@ struct APNoticeItem: Equatable, Identifiable {
         let r = AutopilotStore.shared.anyRun(runId)
         switch apEndOpen(waiting: r.map { apOutboxWaiting(apRunOutbox($0.dir)) } ?? 0, mergeWaiting: r?.mergeWaiting ?? false) {
         case .review: APOutboxReview.shared.open(run: runId)
-        case .merge, .history: APMerge.shared.open(dir)
+        case .merge, .history: openReview(runId, dir)
         }
+    }
+    // 결과 리뷰 — 다른 시트가 붙어 있어 열지 못하면 지난 실행 목록에 그 실행을 고르고 알린다(옛 .history 갈래처럼 늘 무엇인가 열린다, 2차 검토 S6)
+    private func openReview(_ runId: String, _ dir: String) {
+        guard !APMerge.shared.open(dir) else { return }
+        AutopilotStore.shared.screen = .history(runId)
+        TerminalHub.shared.toast("다른 창이 열려 있어 결과 리뷰를 열지 못했습니다. 그 창을 닫은 뒤 지난 실행 목록에서 이 실행을 누릅니다")
     }
     // 나중에 뒤 다시 온 합치기 알림을 누름 — 결과 리뷰
     func openMerge(_ runId: String) {
         dismiss(APNoticeItem(run: runId, kind: .merge).id)
         guard let dir = runDir(runId) else { return }
         front()
-        APMerge.shared.open(dir)
+        openReview(runId, dir)
     }
     // 실행 폴더(있으면) 또는 기록 저장소에 그 실행이 있을 때의 폴더 자리 — 결과 리뷰가 둘 가운데 있는 것으로 그린다
     private func runDir(_ runId: String) -> String? {

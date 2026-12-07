@@ -54,6 +54,8 @@ func apDur(_ sec: Double) -> String {
     if s < 60 { return "\(s)초" }
     return s >= 3600 ? "\(s / 3600)시간 \(s % 3600 / 60)분" : "\(s / 60)분"
 }
+// 지난 시간 "n분째" — 1초가 안 되면 "막 시작"(apDur(0) 은 "0분"이라 "0분째"가 보였다, 2차 검토 S13)
+func apElapsed(_ sec: Double) -> String { sec < 1 ? "막 시작" : apDur(sec) + "째" }
 func apUSD(_ x: Double) -> String { String(format: "%.2f", x) }
 func apKind(_ k: String) -> String {
     ["fix": "고침", "dev": "개발", "feature": "개발", "story": "개발", "test": "시험", "doc": "문서", "docs": "문서", "env": "환경"][k.lowercased()] ?? k
@@ -1923,9 +1925,12 @@ struct APRunningScreen: View {
                     if let b = run.takeover?.blocked {
                         apNote("직접 하기를 하지 않았습니다(일시정지로 둠): " + apRunWords(run, apPlain(b)), APColor.fail).accessibilityIdentifier("ap-takeover-blocked")
                     }
-                    HStack(spacing: 8) {
-                        APButton(title: "재개", icon: "play.fill", primary: true, enabled: can, help: "같은 세션으로 이어 갑니다", axid: "ap-resume") { ap.send("resume", run) }
-                        Spacer(minLength: 0)
+                    // 재개 단추는 띠가 일시정지 띠일 때만 — 엔진 꺼짐 띠면 아래 단추 줄에 있다(ap-resume 이 둘 생기지 않게, 2차 검토 S1)
+                    if t.kind == .paused {
+                        HStack(spacing: 8) {
+                            APButton(title: "재개", icon: "play.fill", primary: true, enabled: can, help: "같은 세션으로 이어 갑니다", axid: "ap-resume") { ap.send("resume", run) }
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             }
@@ -2004,6 +2009,10 @@ struct APRunningScreen: View {
                     .boardFont(APType.note, weight: .semibold).foregroundStyle(apStateChip(run).1).fixedSize(horizontal: false, vertical: true)
                     .hint((run.reason.isEmpty ? "" : apRunWords(run, run.reason) + " ") + "기다리면 저절로 이어 갑니다.")
                     .accessibilityIdentifier("ap-rest")
+                // 시험 환경 확인 대기는 사람이 환경을 고쳐야 풀릴 수 있어 엔진이 적은 까닭(실패한 확인의 끝 줄)을 늘 보인다(옛 화면처럼, 2차 검토 S8)
+                if run.state == "waiting_precheck", !run.reason.isEmpty {
+                    apNote(apRunWords(run, apPlain(run.reason))).lineLimit(compact ? 2 : 4).accessibilityIdentifier("ap-rest-why")
+                }
             } else if run.state == "starting" {
                 apNote("출발하는 중")
             }
@@ -2016,7 +2025,7 @@ struct APRunningScreen: View {
         var s: [String] = []
         if let st = run.started {
             let end = run.ended ?? now.timeIntervalSince1970
-            s.append(apDur(end - st) + (run.active ? "째" : " 걸림"))
+            s.append(run.active ? apElapsed(end - st) : apDur(end - st) + " 걸림")
         }
         if !compact { s.append("\(apUSD(run.totalCost)) USD") }
         if let left = run.leftMinutes(now), left >= 1 { s.append("약 \(apDur(left * 60)) 남음") }
@@ -2131,7 +2140,7 @@ struct APRunningScreen: View {
                 let judging = u.phase == "check"
                 VStack(alignment: .leading, spacing: 3) {
                     APTick { now in
-                        stepsText(run, u, tail: " · " + apDur(run.activeSec(u, now)) + "째 · 시도 \(u.tries + 1)/\(run.checkRetries + 1)")
+                        stepsText(run, u, tail: " · " + apElapsed(run.activeSec(u, now)) + " · 시도 \(u.tries + 1)/\(run.checkRetries + 1)")
                             .boardFont(APType.note).monospacedDigit().fixedSize(horizontal: false, vertical: true)
                     }
                     if judging {
@@ -2538,7 +2547,7 @@ struct APRunningScreen: View {
     private func usageContent(_ run: APRun) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             APUsageMeters(run: run)
-            if ap.slotTable.show { APSlotBox(ap: ap, compact: false) }
+            if ap.slotTable.show { APSlotBox(ap: ap, compact: false, startOpen: true) }   // 이미 접힌 "사용량 · 한도선" 안이라 펼친 채(2차 검토 S9)
         }
         .padding(.leading, 4)
     }
@@ -2590,7 +2599,11 @@ func apControlLabel(_ action: String) -> String {
 struct APSlotBox: View {
     @ObservedObject var ap: AutopilotStore
     let compact: Bool
-    @State private var open = false
+    @State private var open: Bool
+    init(ap: AutopilotStore, compact: Bool, startOpen: Bool = false) {
+        self.ap = ap; self.compact = compact
+        _open = State(initialValue: startOpen)
+    }
     var body: some View {
         let t = ap.slotTable
         APFold(title: "한도선 자리", summary: t.summary, axid: "ap-fold-slots", open: $open) {
@@ -3325,7 +3338,10 @@ extension APRecords {
 
     @Published var shown = false
     @Published var step = 1
-    @Published var askAt = 0             // 2단계 출발 전 질문에서 지금 보이는 질문(카드 차례) — 3단계의 "질문으로" 단추도 이 자리로 돌아간다
+    @Published var askAt = 0 {           // 2단계 출발 전 질문에서 지금 보이는 질문(카드 차례) — 3단계의 "질문으로" 단추도 이 자리로 돌아간다
+        didSet { if askAt != oldValue { askMovedAt = Date().timeIntervalSince1970 } }
+    }
+    private var askMovedAt = 0.0         // 보이는 질문이 바뀐 때 — "추천대로 하고 다음"을 빠르게 두 번 눌러 읽지 않은 질문까지 답하지 않게(2차 검토 S5)
     @Published private(set) var past: [APPastRun] = []
     @Published private(set) var pastId: String?
     @Published private(set) var root = ""
@@ -3346,6 +3362,7 @@ extension APRecords {
     @Published private(set) var gitBlocked: [String] = []   // 보드의 git 자리 확인(다듬기 ⑬-1 ④)에 걸린 저장소 줄 — 있으면 준비를 멈추고 출발을 잠근다
     @Published private(set) var mode = ""
     @Published private(set) var modeReason = ""
+    @Published private(set) var whereChecked = ""   // 원래 폴더 그대로 두기 확인을 몇 개 지났나 — ② 어디서 줄과 ③ 어디서 바꾸기가 같은 글(2차 검토 S15)
     @Published private(set) var repos: [String] = []
     @Published private(set) var repoInfo: [String: APRepoInfo] = [:]
     @Published private(set) var storyBranch: [String: String] = [:]   // 단위 id → 엔진이 정한 스토리 가지
@@ -3518,6 +3535,15 @@ extension APRecords {
         return apShowFiveHour(known: !l.isEmpty, hasFive: l.contains { $0.id == "5h" })
     }
     var budget: Double? { usage7.map { max(0, stop7 - $0) } }
+
+    // 이 실행으로 이어 가면 open(continuing:) 이 치울 다른 출발 준비가 있는가 — 결과 리뷰의 "다음 실행으로 이어 가기"가 먼저 묻는다(2차 검토 S12)
+    func dropsDraft(continuing runId: String) -> Bool {
+        runId != pastId && !preparing && !starting && (hasDraft || (freshSource && !dir.isEmpty))
+    }
+    var draftLabel: String {
+        if hasDraft { return "지난 실행 이어 가기 준비" + (pastRun.map { " · " + ($0.title.isEmpty ? apDay($0.started) + " " + $0.projectName : $0.title) } ?? "") }
+        return (importSource.map { "가져오기(\($0.label)) 준비" } ?? "주제로 시작 준비") + (project.map { " · " + $0 } ?? "")
+    }
 
     // 시트 — 창 전체를 덮는 시트(와이어프레임 "창 전체 시트"). 보드를 앞으로 꺼내지 않는다(시험 중 사용자가 치던 글자가 보드로 새지 않게)
     func open(continuing runId: String? = nil) {
@@ -4144,6 +4170,7 @@ extension APRecords {
                                  note: problems.isEmpty ? "할 일 \(n)개 모두 통과(확인 방법·작업 폴더·한도·가지 꼴 · 다른 가지 지시 없음)" : "엔진이 고칠 것 \(problems.count)개를 찾았습니다",
                                  detail: problems + self.units.compactMap { u in u.blocked.map { "\(u.title): \($0)" } })
                     let hasPre = self.units.contains { u in ids.contains(u.id) && ((try? JSONSerialization.jsonObject(with: u.def)) as? [String: Any])?["precheck"] as? String != nil }
+                    self.whereChecked = hasPre ? "①~③ 통과(④ 시험 환경 확인은 출발 때 엔진이 자율주행 작업 폴더에서 봅니다)" : "①~④ 넷 다 통과"
                     if self.mode == "worktree" {
                         self.setLine("where", "done", note: hasPre ? "①~③ 통과. ④ 시험 환경 확인은 출발 때 엔진이 자율주행 작업 폴더에서 봅니다(실패하면 원래 폴더에서 돕니다)"
                                                              : "넷 다 통과(시험 환경 확인이 있는 할 일은 없습니다). 원래 폴더는 그대로 두고 ~/.claude-board/worktrees/\(self.id)/ 에서 돕니다")
@@ -4321,9 +4348,12 @@ extension APRecords {
         for c in out where c.policy && answers[c.id] == nil {
             if let a = pol[c.id] as? String, c.options.contains(where: { $0.key == a }) { answers[c.id] = a; policyLoaded.insert(c.id) }
         }
+        // 지금 보이는 질문은 카드 id 로 잇는다(목록이 다시 만들어져 차례가 바뀌어도 같은 질문, 2차 검토 S5)
+        let shownId = cards.indices.contains(askAt) ? cards[askAt].id : nil
         cards = out
         answers = answers.filter { k, _ in out.contains { $0.id == k } }
-        if askAt >= out.count { askAt = max(0, out.count - 1) }
+        if let shownId, let j = out.firstIndex(where: { $0.id == shownId }) { askAt = j }
+        else if askAt >= out.count { askAt = max(0, out.count - 1) }
     }
 
     // 카드 답 — 답이 고른 단위를 바꾸면 접힌 "고른 단위" 머리를 잠깐 강조한다(와이어프레임 출발 확인 ⑦)
@@ -4358,6 +4388,15 @@ extension APRecords {
     func ask(_ cardId: String) {
         if let i = cards.firstIndex(where: { $0.id == cardId }) { askAt = i }
         toProposal()
+    }
+    // 추천대로 하고 다음 — 단추가 그린 그 질문(카드 id)에만 답한다. 이미 답했거나 질문이 막 바뀌었으면(0.6초 안) 누름을 버린다(2차 검토 S5)
+    func takeRecommended(_ cardId: String) {
+        let now = Date().timeIntervalSince1970
+        guard now - askMovedAt > 0.6, let i = cards.firstIndex(where: { $0.id == cardId }), answers[cardId] == nil,
+              cards[i].options.contains(where: { $0.key == cards[i].recommended }) else { return }
+        answer(cards[i], cards[i].recommended)
+        askAdvance(from: i)
+        askMovedAt = now
     }
     // 다음 질문으로 — 뒤에서 답하지 않은 질문을 먼저(끝까지 가면 앞에서 다시 찾음), 모두 답했으면 바로 다음 차례
     func askAdvance(from i: Int) {
@@ -4643,6 +4682,7 @@ extension APRecords {
         topicKey = key
         step = 2
         preparing = true; prepared = false
+        proposedOnce = false   // 할 일을 새로 만드므로 준비가 끝나면 한도선 안에서 다시 묶어 제안한다(2차 검토 S4)
         problems = []; prerunPassed = []; units = []; cards = []; draftResult = [:]; draftCards = []; harnessCards = []; harnessInfo = [:]; harnessPoints = []; harnessRebase = false; scenarioCards = []; criterionCards = []
         gitBlocked = []
         probeCards = []; criticCards = []; criticSummary = [:]; weakCard = nil; fixRound = 0; fixing = false; missInfo = [:]; judgeChanges = []; judgeChangeFrom = ""
@@ -5628,6 +5668,7 @@ extension APStart {
         importKey = key
         step = 2
         preparing = true; prepared = false
+        proposedOnce = false   // 할 일을 새로 만드므로 준비가 끝나면 한도선 안에서 다시 묶어 제안한다(2차 검토 S4)
         problems = []; prerunPassed = []; prerunIds = []; units = []; cards = []; draftCards = []; harnessCards = []; harnessInfo = [:]; harnessPoints = []; harnessRebase = false; scenarioCards = []; criterionCards = []
         gitBlocked = []
         probeCards = []; criticCards = []; criticSummary = [:]; weakCard = nil; fixRound = 0; fixing = false; missInfo = [:]; judgeChanges = []; judgeChangeFrom = ""
@@ -6554,9 +6595,14 @@ struct APStep2: View {
 
     // MARK: 할 일 목록 — 전에는 3단계 "단위 제안"
 
+    // 머리 수는 ③ 요약과 같은 규칙(2차 검토 S16): 고름 = 넣고 질문 답이 빼지 않은 것(APStart.chosen), 질문에서 정할 것·질문 답으로 뺀 것은 따로
+    private var unitsHead: String {
+        let held = s.heldByCards.count
+        let cardOut = s.choosable.filter { $0.checked && s.cardDecision($0) == "out" }.count
+        return "\(s.choosable.count)개 중 \(s.chosen.count)개 고름" + (held > 0 ? " · 질문에서 정할 것 \(held)" : "") + (cardOut > 0 ? " · 질문 답으로 뺌 \(cardOut)" : "")
+    }
     private var unitsBox: some View {
-        let picked = s.choosable.filter(\.checked)
-        return APBox(title: "할 일", note: "\(s.choosable.count)개 중 \(picked.count)개 고름", tint: hl ? Palette.accent : nil, axid: "ap-proposal",
+        APBox(title: "할 일", note: unitsHead, tint: hl ? Palette.accent : nil, axid: "ap-proposal",
                      info: "앞뒤 순서와 우선순위로 줄 세웠습니다. 처음에는 한도선 안에 드는 만큼 골라 두었습니다. 줄 오른쪽은 예상 주간 사용률·시간·비용입니다(예상이 있을 때만). "
                            + "예상은 지난 실행으로 보정한 값입니다(같은 모델의 성공한 할 일. 같은 프로젝트·같은 종류 표본이 3개보다 적으면 모든 프로젝트로 넓힙니다).") {
             if hl, let c = s.changedBy { APChip(text: c, color: Palette.accent, strong: true) }
@@ -6816,8 +6862,7 @@ struct APQuestions: View {
             if a == nil {
                 APButton(title: "추천대로 하고 다음", role: .primary, enabled: rec != nil && !s.starting,
                          help: rec.map { "추천 답을 고르고 다음 질문으로 갑니다(추천: \(apScreenWords($0.label, keep: c.keep + s.screenKeep)))" } ?? "추천 답이 없는 질문입니다. 답을 골라 주세요", axid: "ap-ask-go") {
-                    s.answer(c, c.recommended)
-                    s.askAdvance(from: i)
+                    s.takeRecommended(c.id)
                 }
             } else if left > 0 || i + 1 < n {
                 APButton(title: "다음", role: .primary, help: left > 0 ? "남은 질문으로 갑니다" : "다음 질문으로 갑니다", axid: "ap-ask-go") { s.askAdvance(from: i) }
@@ -7014,7 +7059,7 @@ struct APConfirm: View {
                 .frame(width: nameW, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) { value() }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                APButton(title: on ? "닫기" : "바꾸기", enabled: !s.starting, help: on ? "펼친 것을 닫습니다" : "\(name)을 이 자리에서 바꿉니다", axid: edit) { toggle(key) }
+                APButton(title: on ? "닫기" : "바꾸기", enabled: !s.starting, help: on ? "펼친 것을 닫습니다" : "'\(name)' 줄을 이 자리에서 바꿉니다", axid: edit) { toggle(key) }
             }
             if on {
                 VStack(alignment: .leading, spacing: 8) { detail() }
@@ -7095,7 +7140,7 @@ struct APConfirm: View {
         let wt = s.mode == "worktree"
         if wt {
             HStack(spacing: 6) {
-                apNote("원래 폴더 그대로 두기 확인 ①~③ 통과")
+                apNote("원래 폴더 그대로 두기 확인 " + (s.whereChecked.isEmpty ? "통과" : s.whereChecked))
                 APInfo(text: "원래 폴더와 기존 가지는 실행 중에도 마음대로 쓸 수 있습니다(자율주행은 따로 만든 작업 폴더에서 돕니다). 시험 환경 확인이 그 작업 폴더에서 실패하면 엔진이 원래 폴더에서 돌립니다.")
             }
             Text("~/.claude-board/worktrees/\(s.id)/\((s.repos.first.map { ($0 as NSString).lastPathComponent }) ?? "")")
@@ -7905,15 +7950,17 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     private var sheet: NSWindow?
     private var resizeWatch: NSObjectProtocol?
 
-    // 시트를 연다 — 출발 준비 시트가 떠 있으면 닫고(준비는 남는다) 연다. 보드를 앞으로 꺼내지 않는다
-    func open(_ runDir: String, fromStart: Bool = false) {
-        guard window != nil, !runDir.isEmpty else { return }
+    // 시트를 연다 — 출발 준비 시트가 떠 있으면 닫고(준비는 남는다) 연다. 보드를 앞으로 꺼내지 않는다.
+    // 다른 시트(올릴 글 검수 등)가 붙어 있으면 열지 않고 거짓(부르는 쪽이 알린다, 2차 검토 S6)
+    @discardableResult
+    func open(_ runDir: String, fromStart: Bool = false) -> Bool {
+        guard window != nil, !runDir.isEmpty else { return false }
         if sheet != nil {
-            if runDir == dir { return }
+            if runDir == dir { return true }
             close()
         }
         if window.attachedSheet != nil {
-            guard APStart.shared.shown else { return }
+            guard APStart.shared.shown else { return false }
             APStart.shared.close()
         }
         if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
@@ -7921,6 +7968,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         self.fromStart = fromStart
         reload()
         DispatchQueue.main.async { MainActor.assumeIsolated { self.present() } }
+        return true
     }
 
     // 앞 시트가 아직 붙어 있으면(닫는 중) 조금 뒤 다시 본다
@@ -8135,7 +8183,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         if !afterDone(st) {
             if st.promote, m.jira { return "\(st.after ?? "") 에 스토리를 합치면 누를 수 있습니다." }
             let prev = m.steps.firstIndex { $0.into == st.after }.map { apCircled($0 + 1) } ?? (st.after ?? "")
-            return "\(prev) 을 마치면 누를 수 있습니다."
+            return "\(prev) 단계를 마치면 누를 수 있습니다."   // 동그라미 번호 뒤 조사는 받침에 기대지 않게(2차 검토 S14)
         }
         if st.promote, !m.promotionSaved { return "프로젝트 설정에 합치는 순서가 없어 엔진이 기존 가지끼리는 합치지 않습니다" }
         if let k = st.story, let s = m.stories.first(where: { $0.key == k }) {
@@ -8408,6 +8456,7 @@ struct APMergeSheet: View {
     @State private var changesOpen = false
     @State private var stepsOpen = false         // 이미 합친·버린 실행의 접힌 단계
     @State private var confirmPurge = false
+    @State private var confirmContinue = false   // 다른 출발 준비를 치우고 이어 갈지 묻는 중(2차 검토 S12)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -8453,7 +8502,23 @@ struct APMergeSheet: View {
     // 아래 줄 — 다음에 할 것. 합칠 단계가 남았으면 주 단추는 오른쪽 칸의 지금 누를 단계이고, 남지 않았으면 이어 가기가 주 단추
     private var foot: some View {
         let waiting = m.v?.run.mergeWaiting == true
-        return HStack(spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
+            if confirmContinue, let r = m.detail?.run { continueConfirm(r) }
+            footRow(waiting)
+        }
+    }
+    // 이어 가면 치워질 다른 출발 준비가 있을 때의 화면 안 확인 — 그 준비의 폴더·답을 확인 없이 지우지 않게(2차 검토 S12, 옛 지난 실행 화면에도 있던 위험)
+    private func continueConfirm(_ r: APPastRun) -> some View {
+        APBox(title: "다른 출발 준비가 있습니다", note: APStart.shared.draftLabel, tint: APColor.limit, axid: "ap-continue-confirm") {
+            apNote("이 실행으로 이어 가면 그 준비(준비 폴더·고른 할 일·질문 답)를 치웁니다. 되돌릴 수 없습니다.")
+            HStack(spacing: 6) {
+                APButton(title: "치우고 이어 가기", role: .destructive, axid: "ap-continue-go") { confirmContinue = false; m.continueRun(r.id) }
+                APButton(title: "그만두기", axid: "ap-continue-cancel") { confirmContinue = false }
+            }
+        }
+    }
+    private func footRow(_ waiting: Bool) -> some View {
+        HStack(spacing: 8) {
             if let r = m.detail?.run {
                 continueButton(r, primary: !waiting && m.result?.ok != false)
                 APButton(title: "보고서", icon: "doc.richtext",
@@ -8481,7 +8546,9 @@ struct APMergeSheet: View {
                            : r.project == nil ? "프로젝트가 없는 실행이라 이어 갈 수 없습니다"
                            : r.purged != nil ? "원문을 지워 남은 할 일의 정의가 없습니다. 이 실행의 남겨 둔 일은 같은 프로젝트의 다른 실행을 이어 갈 때 '이어 간 줄 밖'으로 보입니다"
                            : "남은 할 일과 남겨 둔 일을 불러와 출발 준비를 엽니다. 결과 리뷰는 닫힙니다",
-                        axid: "ap-continue-\(r.id)") { m.continueRun(r.id) }
+                        axid: "ap-continue-\(r.id)") {
+            if APStart.shared.dropsDraft(continuing: r.id) { confirmContinue = true } else { m.continueRun(r.id) }
+        }
     }
 
     // MARK: 왼쪽 — 결과
@@ -8940,10 +9007,12 @@ struct APMergeSheet: View {
         if let r = m.detail?.run { purgeRow(r) }
     }
 
-    // 이미 합치거나 버린 실행 — 끝 정리를 마쳤고 남은 단계가 없음(규칙 apMergeOpen 이 거짓, 합치기 상태가 기다림이 아님)
+    // 이미 합치거나 버린 실행 — 끝 정리를 마쳤고 남은 단계가 없음(규칙 apMergeOpen 이 거짓, 합치기 상태가 기다림이 아님).
+    // run.json 의 mergeWaiting 은 프로젝트 설정의 순서로만 보므로, 설정이 없어 저장소 가지로 채운 순서(합치는 순서 줄)의 남은 단계도 본다(2차 검토 S7)
     private func finished(_ v: APMergeView) -> Bool {
-        guard v.run.wrapped, !v.run.mergeWaiting, let k = m.mark else { return false }
-        return k != .waiting
+        guard v.run.wrapped, !v.run.mergeWaiting, let k = m.mark, k != .waiting else { return false }
+        if k == .discarded { return true }
+        return !m.allSteps(v).contains { !v.discarded.contains($0.source) && m.done($0) == nil }
     }
 
     @ViewBuilder private func mergeBlock(_ v: APMergeView) -> some View {
@@ -8975,7 +9044,7 @@ struct APMergeSheet: View {
         }
     }
 
-    // 합치는 순서 — ① dev ─ ② live ─ ③ master(프로젝트 설정 차례). 그 단계의 합칠 쪽(버린 것 빼고)을 모두 합쳤으면 체크, 다음 단계는 주황
+    // 합치는 순서 — ① dev → ② live → ③ master(프로젝트 설정 차례). 그 단계의 합칠 쪽(버린 것 빼고)을 모두 합쳤으면 체크, 다음 단계는 주황
     @ViewBuilder private func orderLine(_ v: APMergeView) -> some View {
         let all = m.allSteps(v)
         if !v.steps.isEmpty, !all.isEmpty {
@@ -8987,7 +9056,7 @@ struct APMergeSheet: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("합치는 순서").boardFont(APType.note).foregroundStyle(.secondary).fixedSize()
                 ForEach(Array(v.steps.enumerated()), id: \.offset) { i, s in
-                    if i > 0 { Text("─").boardFont(APType.note).foregroundStyle(Color.white.opacity(0.3)) }
+                    if i > 0 { Text("→").boardFont(APType.note).foregroundStyle(Color.white.opacity(0.3)) }   // 차례(다른 화면의 화살표 꼴, 2차 검토 S14)
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         if done[i] { Text(Image(systemName: "checkmark.circle.fill")).boardFont(APType.body, weight: .bold) }
                         else { Text(apCircled(i + 1)).boardFont(APType.body, weight: .bold) }
@@ -9118,7 +9187,7 @@ struct APMergeSheet: View {
     }
 
     // 단계 하나 — 머리(번호·받는 가지 ← 합칠 쪽·받는 가지에 없는 커밋 수·차례)와 바뀐 줄 보기, 지금 누를 수 있으면 주 단추(넓게),
-    // 잠겼으면 단추 대신 까닭 글(예: "① 을 마친 뒤"), 한 뒤에는 한 일. 저장소마다 미리 본 것은 짧게(긴 git 설명은 ⓘ)
+    // 잠겼으면 단추 대신 까닭 글(예: "① 단계를 마친 뒤"), 한 뒤에는 한 일. 저장소마다 미리 본 것은 짧게(긴 git 설명은 ⓘ)
     private func stepView(_ v: APMergeView, _ st: APMergeStep) -> some View {
         let did = m.done(st)
         let lock = m.lockReason(st), shownLock = m.orderLock(st)
@@ -9163,7 +9232,7 @@ struct APMergeSheet: View {
                 APMainButton(title: st.promote ? "\(st.into) 로 올리기" : "\(st.into) 에 합치기", help: "엔진 finish 로 \(st.into) 에 합칩니다", axid: "ap-merge-do-\(st.ax)") { m.press(st) }
             } else if let shown = shownLock ?? (planCovers ? nil : lock) {
                 // 잠긴 단계 — 흐린 단추 대신 까닭 글(차례를 기다리는 것은 회색, 그 밖은 주의 색)
-                Label(orderWait ? shown.replacingOccurrences(of: " 을 마치면 누를 수 있습니다.", with: " 을 마친 뒤").replacingOccurrences(of: " 에 스토리를 합치면 누를 수 있습니다.", with: " 에 스토리를 합친 뒤") : shown,
+                Label(orderWait ? shown.replacingOccurrences(of: " 단계를 마치면 누를 수 있습니다.", with: " 단계를 마친 뒤").replacingOccurrences(of: " 에 스토리를 합치면 누를 수 있습니다.", with: " 에 스토리를 합친 뒤") : shown,
                       systemImage: orderWait ? "clock" : "lock")
                     .boardFont(APType.body, weight: .semibold)
                     .foregroundStyle(orderWait || shown.contains("읽는 중") ? Color.secondary : APColor.limit)
@@ -9404,7 +9473,9 @@ struct APMergeSheet: View {
             } else if t.status == "skipped" {
                 apNote((t.depends.isEmpty ? "시작하지 않음" : "\(t.depends.joined(separator: ", ")) 에 기대어 시작하지 않음") + (has ? " · \(t.branch)" : " · 가지 없음"))
             } else if has {
-                apNote("\(t.branch) · 커밋 \(p?.commits ?? 0)" + (t.why.isEmpty || t.why == apUnitLabel(t.status) ? "" : " · " + t.why))
+                // 엔진 why 는 엔진 낱말("미통과")이라 화면 낱말로 바꾼 뒤 꼬리표와 견준다(2차 검토 S2)
+                let why = apScreenWords(t.why, keep: [t.title])
+                apNote("\(t.branch) · 커밋 \(p?.commits ?? 0)" + (why.isEmpty || why == apUnitLabel(t.status) ? "" : " · " + why))
             } else if other {
                 apNote("\(t.branch) · 이 실행이 끝난 뒤 같은 이름으로 다시 만들어진 가지(이 실행에서 움직이지 않음)")
             } else {
