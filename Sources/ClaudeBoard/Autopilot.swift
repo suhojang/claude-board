@@ -7365,7 +7365,36 @@ func apGitRun(_ args: [String], _ cwd: String, env: [String] = []) -> (code: Int
     return (p.terminationStatus, String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
+// apGit 과 같되 시간 상한(초)을 넘으면 끝내고 nil(모름). 모델이 쓸 수 있던 작업 트리의 status(추적하지 않는 파일까지)처럼 멈출 수 있는 읽기에 쓴다(3.4.1)
+func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], timeout: Double) -> String? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    p.arguments = apGitHardenC + args
+    p.currentDirectoryURL = URL(fileURLWithPath: cwd)
+    p.environment = apGitEnv(env)
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = FileHandle.nullDevice
+    let ended = DispatchSemaphore(value: 0)
+    p.terminationHandler = { _ in ended.signal() }
+    guard (try? p.run()) != nil else { return nil }
+    var d = Data()
+    let read = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .utility).async { d = out.fileHandleForReading.readDataToEndOfFile(); read.signal() }
+    if ended.wait(timeout: .now() + timeout) == .timedOut {
+        p.terminate()
+        _ = ended.wait(timeout: .now() + 2)
+        return nil
+    }
+    guard read.wait(timeout: .now() + 2) == .success, p.terminationStatus == 0 else { return nil }
+    return String(decoding: d, as: UTF8.self)
+}
+
 struct APDiffFile: Equatable { let path: String; let add: String; let del: String }
+
+// 이 실행의 작업 트리(따로 작업 트리 모드) — 버리기 확인 글에 쓴다(3.4.1, 규칙 apTreeHead·apDiscardTree)
+struct APTreeInfo: Equatable { let repo: String; let head: APTreeHead; let dirty: Int? }
 
 // 한 단계의 저장소 하나(또는 바뀐 파일 한 범위) — 보드가 읽기만 하는 git 으로 미리 본 것. 범위는 받는 가지 머리(a)...합칠 가지 머리(b)
 struct APMergePlan: Equatable {
@@ -7377,6 +7406,7 @@ struct APMergePlan: Equatable {
     var error = ""
     var wt: String?         // 받는 가지가 걸린 작업 트리 — 깨끗하면 엔진이 그 자리에서 앞으로 감기로 함께 올린다
     var wtDirty = false     // 그 작업 트리에 커밋하지 않은 추적 파일 변경이 있음 — 엔진이 합치지 않는다
+    var wtUnknown: String?  // 그 작업 트리를 확인하지 못한 까닭(3.4.1, 규칙 apIntoCheckout) — 있으면 합치기를 잠근다(엔진도 합치지 않는다)
     var withBase = 0        // 출발 가지(dev)에만 있던 커밋 가운데 함께 가는 수(받는 가지..출발 머리)
     var a = "", b = ""
 }
@@ -7478,6 +7508,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     @Published private(set) var contained: Set<String> = []            // 마지막 자율주행 단계의 가지(live)에 다 들어간 가지("<저장소>|<가지>")
     @Published private(set) var foreign: Set<String> = []              // 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 바뀐 스토리·작업 가지("<저장소>|<가지>")
     @Published private(set) var reading = false
+    @Published private(set) var trees: [String: APTreeInfo] = [:]       // 이 실행의 작업 트리 경로 → 걸린 것·커밋하지 않은 변경 수(3.4.1 버리기 확인 글)
     @Published private(set) var busy: String?
     @Published private(set) var result: APMergeResult?
     @Published var confirm: String?                                    // 화면 안 확인 중인 것(discard·discard:<키>·unmerged:<키>)
@@ -7503,7 +7534,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             guard APStart.shared.shown else { return }
             APStart.shared.close()
         }
-        if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
+        if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; trees = [:]; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
         dir = runDir
         self.fromStart = fromStart
         reload()
@@ -7710,6 +7741,9 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         let named = { (r: String) in ps.count > 1 ? (r as NSString).lastPathComponent + ": " : "" }
         if let c = ps.first(where: { $0.plan?.state == "conflict" }) { return named(c.repo) + "합치면 충돌합니다. 보드 탭에서 그 저장소를 열어 직접 풉니다" }
         if let c = ps.first(where: { $0.plan?.state == "error" }) { return named(c.repo) + "합칠 tree 를 만들지 못했습니다: \(c.plan?.error ?? "")" }
+        if let c = ps.first(where: { $0.plan?.wtUnknown != nil }), let why = c.plan?.wtUnknown {
+            return named(c.repo) + apIntoUnknownText(into: st.into, path: c.plan?.wt, why: why, home: NSHomeDirectory()) + ". 엔진이 합치지 않습니다. 사람이 확인한 뒤 '다시 보기'를 누릅니다"
+        }
         if let c = ps.first(where: { $0.plan?.wtDirty == true }) { return named(c.repo) + "\(st.into) 가 걸린 작업 트리에 커밋하지 않은 변경이 있어 엔진이 합치지 않습니다. 커밋하거나 치운 뒤 '다시 보기'를 누릅니다" }
         if let c = ps.first(where: { $0.plan?.state == "nosrc" }) { return named(c.repo) + "합칠 가지 \(st.from) 가 없습니다(버렸거나 지워짐)" }
         return nil
@@ -7720,7 +7754,27 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         if busy != nil { return "엔진이 하는 중입니다" }
         if m.discarded.contains(source) { return "이미 버렸습니다" }
         if let p = m.promoted.first(where: { $0.source == source }) { return "\(p.into) 에 합쳐서 버릴 수 없습니다. 버리기는 합치기 전에만 합니다" }
+        // 3.4.1: 이 실행의 작업 트리에 무엇이 걸렸는지 읽지 못했으면 엔진이 버리지 않는다(규칙 apDiscardTree)
+        for d in treeDecisions(source) { if case .refuse = d.decision { return apDiscardTreeText(path: d.path, decision: d.decision, dirty: nil, home: NSHomeDirectory()) } }
         return nil
+    }
+    // 버리는 쪽(autopilot·story:<키>)의 가지 이름(저장소마다). 엔진 discard 의 del 과 같은 가지(스토리는 스토리 가지와 그 작업 가지)
+    private func discardBranches(_ source: String, repo: String) -> Set<String> {
+        guard let m = v else { return [] }
+        if source == "autopilot" { return m.run.work.isEmpty ? [] : [m.run.work] }
+        guard source.hasPrefix("story:"), let s = m.stories.first(where: { $0.key == String(source.dropFirst(6)) }) else { return [] }
+        return Set(s.pairs.filter { $0.repo == repo }.map(\.branch))
+    }
+    // 버리기가 이 실행의 작업 트리를 어떻게 할지(3.4.1, 엔진 discard 와 같은 규칙 apDiscardTree): 버리는 가지가 걸려 있을 때만 작업 트리째 지운다
+    func treeDecisions(_ source: String) -> [(path: String, decision: APDiscardTree, dirty: Int?)] {
+        trees.keys.sorted().compactMap { w in
+            guard let t = trees[w] else { return nil }
+            let names = discardBranches(source, repo: t.repo)
+            return names.isEmpty ? nil : (w, apDiscardTree(head: t.head, discarding: names), t.dirty)
+        }
+    }
+    func treeNotes(_ source: String) -> String {
+        treeDecisions(source).map { apDiscardTreeText(path: $0.path, decision: $0.decision, dirty: $0.dirty, home: NSHomeDirectory()) }.joined(separator: " ")
     }
 
     // 엔진 부르기 — 한 번에 하나. 끝나면 엔진 문장을 그대로 보이고 run.json·git 을 다시 본다
@@ -7766,15 +7820,23 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         let g = gen, steps = allSteps(m), lastAuto = m.lastAuto
         reading = true
         // 앞 읽기 값(앞 실행이나 엔진이 한 일 전의 가지)을 그대로 보이지 않게 비운다(5-3b ⑦) — 읽는 동안 단계·저장소 줄·지우기 글은 "읽는 중"
-        plans = [:]; spans = [:]; existing = [:]; contained = []; foreign = []
+        plans = [:]; spans = [:]; existing = [:]; contained = []; foreign = []; trees = [:]
         let gitRec = m.gitRec, runWorktree = m.runWorktree
         queue.async {
             var plans: [String: APMergePlan] = [:], spans: [String: APMergePlan] = [:], have: [String: Set<String>] = [:], contained = Set<String>()
-            var wts: [String: [String: String]] = [:], heads: [String: [String: String]] = [:], foreign = Set<String>()
+            var lists: [String: String] = [:], heads: [String: [String: String]] = [:], foreign = Set<String>()
+            // 받는 가지가 걸린 작업 트리(3.4.1 합치기 받는 가지 확인 보강, 규칙 apIntoCheckout): 그 자리는 출발 준비와 같은 git 자리 확인을 지난 때만
+            // 확인이 준 고정 env 로 읽고, 아니면 모름(합치기 잠금). (저장소, 받는 가지)마다 한 번
+            var intoMemo: [String: APIntoCheckout] = [:]
+            func checkout(_ r: String, _ into: String) -> APIntoCheckout {
+                if let c = intoMemo[r + "\u{0}" + into] { return c }
+                let c = apIntoCheckout(repo: r, into: into, list: lists[r], world: APBoardPrepGit(), records: gitRec, home: NSHomeDirectory())
+                intoMemo[r + "\u{0}" + into] = c
+                return c
+            }
             // 저장소마다 git 자리를 박는 env 와 막은 까닭(⑦ 보드 git 받침). 실행 기록(gitRec)이 있으면 그때 git 폴더가 지금과 같은지 보고(공통·작업 트리 둘 다, 보안 검토 4),
             // 다르면 그 저장소는 돌리지 않는다(사람이 확인). 같으면 GIT_DIR·GIT_CEILING 을 박아 ref·객체를 읽는다. 기록이 없으면(옛 실행) 공통 보호로만
             var pin: [String: [String]] = [:], blocked: [String: String] = [:]
-            var wtPin: [String: [String]] = [:]   // 이 실행의 작업 트리 경로 → status 를 박을 env(finding 5)
             func gitPin(_ r: String) -> [String] { pin[r] ?? [] }
             for r in Set(m.repos + m.stories.flatMap { $0.repos.map(\.repo) + $0.tasks.map(\.repo) }) where !r.isEmpty && FileManager.default.fileExists(atPath: r) {
                 let rec = gitRec[r] ?? APGitRecord(commonDir: nil, commonIno: nil, workGitDir: nil, workGitIno: nil)
@@ -7785,10 +7847,6 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                     blocked[r] = why; continue   // 바꿔치기 의심: 이 저장소의 가지를 읽지 않는다(시트가 까닭을 보이고 단추를 잠근다)
                 }
                 pin[r] = apBoardRefsPin(rec, repoRoot: r)
-                // finding 5: 이 실행의 작업 트리(모델이 쓸 수 있던 자리)에서 status 를 돌릴 때는 기록된 git dir 로 GIT_DIR·GIT_WORK_TREE 를 박는다 —
-                // 그러면 설정은 엔진이 믿는 .git 의 것만 읽혀, 모델이 쓴 .gitattributes 는 이미 있는 filter 이름을 고를 수만 있고 filter 를 새로 정의하지 못한다.
-                // 승격 대상 가지가 걸린 사람의 작업 트리는 박지 않고 공통 보호로 둔다(사람이 자기 저장소에서 git status 를 치는 것과 같다, 진행 상황.md 설계 판단)
-                if let wg = rec.workGitDir { for (wtPath, repo) in runWorktree where repo == r { wtPin[wtPath] = ["GIT_DIR=" + wg, "GIT_WORK_TREE=" + wtPath] } }
                 var hs: [String: String] = [:]
                 for line in (apGit(["for-each-ref", "--format=%(refname)\t%(objectname)", "refs/heads/"], r, env: gitPin(r)) ?? "").split(separator: "\n") {
                     let f = line.split(separator: "\t")
@@ -7796,7 +7854,8 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                 }
                 heads[r] = hs
                 have[r] = Set(hs.keys)
-                wts[r] = APMerge.checkedOut(r)   // worktree list 는 공통 보호로만(작업 트리 자리를 GIT_DIR 로 박지 않는다)
+                // worktree list 는 공통 보호로만(작업 트리 자리를 GIT_DIR 로 박지 않는다). -z: 경로를 그대로 한 줄로(3.4.1)
+                if let l = apGit(["worktree", "list", "--porcelain", "-z"], r) { lists[r] = l }
             }
             // 엔진 finish 와 같은 기준: 실행 끝의 머리와 지금 머리가 다르면 이 실행의 가지가 아니다
             for s in m.stories {
@@ -7809,8 +7868,20 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             for st in steps {
                 for (r, src) in st.refs {
                     let base = apCarriesBase(source: st.source, after: st.after, base: m.run.bases[r]) ? m.baseHeads[r] : nil   // 규칙 AutopilotRules/Branches.swift
-                    plans[st.id + "|" + r] = have[r] == nil ? APMergePlan(state: "nosrc") : APMerge.plan(r, src: src, into: st.into, wts: wts[r] ?? [:], baseHead: base, env: gitPin(r), wtPin: wtPin)
+                    plans[st.id + "|" + r] = have[r] == nil ? APMergePlan(state: "nosrc") : APMerge.plan(r, src: src, into: st.into, checkout: checkout(r, st.into), baseHead: base, env: gitPin(r))
                 }
+            }
+            // 이 실행의 작업 트리(따로 작업 트리 모드): 걸린 가지와 커밋하지 않은 변경 수(3.4.1 버리기 확인 글, 규칙 apTreeHead).
+            // 변경 수는 출발 준비와 같은 git 자리 확인을 지난 때만 고정 env 로, 시간 상한을 두고 읽는다(못 읽으면 모름)
+            var trees: [String: APTreeInfo] = [:]
+            for (w, r) in runWorktree where FileManager.default.fileExists(atPath: w) {
+                var dirty: Int?
+                let c = apPrepGit(w, records: gitRec)
+                if c.block == nil, c.top == apCanonical(w),
+                   let out = apGitTimed(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], w, env: c.pin, timeout: 10) {
+                    dirty = out.split(separator: "\n").count
+                }
+                trees[w] = APTreeInfo(repo: r, head: apTreeHead(path: w, list: lists[r], world: APBoardPrepGit()), dirty: dirty)
             }
             if !m.run.work.isEmpty {
                 for r in m.repos where have[r] != nil { if let b = m.baseHeads[r] { spans["all|" + r] = APMerge.span(r, b, m.run.work, env: gitPin(r)) } }
@@ -7832,7 +7903,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard self.gen == g else { return }
-                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign
+                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign; self.trees = trees
                     if var vv = self.v { vv.gitBlocked = blocked; self.v = vv }
                     self.reading = false
                 }
@@ -7840,14 +7911,6 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         }
     }
 
-    nonisolated static func checkedOut(_ r: String) -> [String: String] {
-        var m: [String: String] = [:], wt = ""
-        for line in (apGit(["worktree", "list", "--porcelain"], r) ?? "").split(separator: "\n") {
-            if line.hasPrefix("worktree ") { wt = String(line.dropFirst(9)) }
-            if line.hasPrefix("branch refs/heads/") { m[String(line.dropFirst(18))] = wt }
-        }
-        return m
-    }
     // env: 실행 기록이 있는 저장소면 GIT_DIR·GIT_CEILING 을 박는다(⑦ 보드 git 받침). ref·객체만 다루므로 GIT_WORK_TREE 는 넣지 않는다
     nonisolated static func head(_ r: String, _ b: String, env: [String] = []) -> String? {
         apGit(["rev-parse", "-q", "--verify", "refs/heads/\(b)^{commit}"], r, env: env).flatMap { $0.isEmpty ? nil : $0 }
@@ -7859,8 +7922,9 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         }
     }
     // 합치기 미리 보기 — 엔진 mergeRefs 와 같은 판단(같은 merge-tree 명령이라 미리 본 것과 엔진 판정이 어긋나지 않는다. merge-tree 는 ref 를 움직이지 않고
-    // 이름 없는 tree 객체만 남긴다). env 는 받는 가지 저장소의 GIT_DIR 박기(ref·객체). 작업 트리 status 는 그 작업 트리 자리에서 공통 보호로만 돈다
-    nonisolated static func plan(_ r: String, src: String, into: String, wts: [String: String], baseHead: String?, env: [String] = [], wtPin: [String: [String]] = [:]) -> APMergePlan {
+    // 이름 없는 tree 객체만 남긴다). env 는 받는 가지 저장소의 GIT_DIR 박기(ref·객체). 받는 가지가 걸린 작업 트리(checkout)는 확인을 지난 자리만
+    // 그 자리에서 확인이 준 고정 env 로 status 를 돌리고, 확인하지 못한 자리는 모름으로 둔다(3.4.1, 규칙 apIntoTree)
+    nonisolated static func plan(_ r: String, src: String, into: String, checkout: APIntoCheckout, baseHead: String?, env: [String] = []) -> APMergePlan {
         var p = APMergePlan()
         guard let sh = head(r, src, env: env) else { p.state = "nosrc"; return p }
         guard let ih = head(r, into, env: env) else { p.state = "nointo"; return p }
@@ -7879,12 +7943,11 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             }
         }
         if p.state != "same" { p.files = numstat(r, ih, sh, env: env) }
-        if let w = wts[into] {
-            p.wt = w
-            // 받는 가지가 걸린 작업 트리의 더러움. 이 실행의 작업 트리(모델이 쓸 수 있던 자리)면 기록된 git dir 로 박아 돌리고(wtPin, finding 5),
-            // 승격 대상 가지가 걸린 사람의 작업 트리면 박지 않고 공통 보호로만 돈다
-            if p.state != "same" { p.wtDirty = !(apGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], w, env: wtPin[w] ?? []) ?? "x").isEmpty }
+        // 받는 가지가 걸린 작업 트리의 더러움(엔진 mergeRefs 와 같은 판단). 이미 들어 있으면(same) 그 자리를 보지 않는다
+        let t = apIntoTree(checkout, needed: p.state != "same") { w, pin in
+            apGit(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"], w, env: pin)
         }
+        p.wt = t.path; p.wtDirty = t.dirty; p.wtUnknown = t.unknown
         if let bh = baseHead { p.withBase = Int(apGit(["rev-list", "--count", "\(ih)..\(bh)"], r, env: env) ?? "") ?? 0 }
         return p
     }
@@ -8259,7 +8322,7 @@ struct APMergeSheet: View {
         var info: [String] = []
         if !m.plans.isEmpty, did == nil { info.append("\(st.into) 에 없는 커밋 \(total)개" + (many ? "(" + ps.map { "\(($0.repo as NSString).lastPathComponent) \($0.plan?.commits ?? 0)" }.joined(separator: " · ") + ")" : "")) }
         if let a = st.after { info.append("\(a) 에 합친 뒤에만") }
-        let planCovers = ps.contains { ["conflict", "error", "nosrc"].contains($0.plan?.state ?? "") || $0.plan?.wtDirty == true }
+        let planCovers = ps.contains { ["conflict", "error", "nosrc"].contains($0.plan?.state ?? "") || $0.plan?.wtDirty == true || $0.plan?.wtUnknown != nil }
         let orderWait = !m.afterDone(st)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -8340,7 +8403,9 @@ struct APMergeSheet: View {
                     APInfo(text: p.state == "ff" ? "앞으로 감기(fast-forward)로 합칠 수 있습니다. \(st.into) 가 그대로라 커밋 \(p.commits)개를 그대로 얹고, 새 커밋을 만들지 않습니다."
                                                  : "병합 커밋으로 합칩니다. \(st.into) 에 이 가지에 없는 커밋 \(p.behind)개가 있어 앞으로 감기가 안 됩니다. 단위 커밋 \(p.commits)개는 하나로 뭉치지 않고 그대로 남깁니다.")
                 }
-                if let w = p.wt {
+                if let why = p.wtUnknown {
+                    apNote(apIntoUnknownText(into: st.into, path: p.wt, why: why, home: NSHomeDirectory()) + ". 엔진이 합치지 않습니다. 사람이 확인한 뒤 '다시 보기'를 누릅니다.", APColor.fail)
+                } else if let w = p.wt {
                     if p.wtDirty { apNote("\(st.into) 가 걸린 작업 트리(\(apHome(w)))에 커밋하지 않은 변경이 있어 엔진이 합치지 않습니다. 커밋하거나 치운 뒤 '다시 보기'를 누릅니다.", APColor.fail) }
                     else { apNote("\(st.into) 가 걸린 작업 트리(\(apHome(w)))도 그 자리에서 함께 바뀝니다.") }
                 }
@@ -8420,9 +8485,12 @@ struct APMergeSheet: View {
                 }
             } else if m.confirm == "discard" {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(v.run.mode == "worktree" ? "가지와 작업 트리를 지웁니다." : "가지를 지웁니다.").boardFont(APType.label, weight: .bold)
-                    apNote((v.repos.count > 1 ? "저장소 \(v.repos.count)개의 " : "") + "\(v.run.work) 가지의 커밋 \(commits)개" + (v.run.mode == "worktree" ? "와 작업 트리가" : "가")
-                           + " 사라지고 되돌릴 수 없습니다. " + (v.run.inPlace ? "원래 작업 트리는 이미 출발 때 가지로 돌아와 있습니다. " : "") + "실행 기록과 보고서는 지난 실행에 남습니다.")
+                    let trees = m.treeDecisions("autopilot")
+                    let dropTree = trees.contains { $0.decision == .remove }
+                    Text(dropTree ? "가지와 작업 트리를 지웁니다." : "가지를 지웁니다.").boardFont(APType.label, weight: .bold)
+                    apNote((v.repos.count > 1 ? "저장소 \(v.repos.count)개의 " : "") + "\(v.run.work) 가지의 커밋 \(commits)개가"
+                           + " 사라지고 되돌릴 수 없습니다. " + (v.run.inPlace ? "원래 작업 트리는 이미 출발 때 가지로 돌아와 있습니다. " : "")
+                           + (trees.isEmpty ? "" : m.treeNotes("autopilot") + " ") + "실행 기록과 보고서는 지난 실행에 남습니다.")
                     HStack(spacing: 6) {
                         APButton(title: "지우기", role: .destructive, enabled: lock == nil, axid: "ap-merge-discard-yes") { m.discard(nil) }
                         APButton(title: "취소", axid: "ap-merge-discard-no") { m.confirm = nil }
@@ -8432,8 +8500,8 @@ struct APMergeSheet: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(APColor.fail.opacity(0.10)))
             } else {
                 HStack(spacing: 8) {
-                    APButton(title: "버리기", icon: "trash", role: .destructive, enabled: lock == nil, help: lock ?? "가지(따로 작업 트리면 작업 트리도)를 지웁니다. 확인을 한 번 더 받습니다", axid: "ap-merge-discard") { m.confirm = "discard" }
-                    apNote(lock ?? "자율주행 가지\(v.run.mode == "worktree" ? "와 작업 트리" : "")를 지웁니다. 실행 기록은 남습니다.")
+                    APButton(title: "버리기", icon: "trash", role: .destructive, enabled: lock == nil, help: lock ?? "가지를 지웁니다(따로 작업 트리는 그 가지가 걸려 있을 때만 함께). 확인을 한 번 더 받습니다", axid: "ap-merge-discard") { m.confirm = "discard" }
+                    apNote(lock ?? "자율주행 가지를 지웁니다\(v.run.mode == "worktree" ? "(작업 트리는 그 가지가 걸려 있을 때만 함께)" : ""). 실행 기록은 남습니다.")
                 }
             }
         }
@@ -8443,7 +8511,8 @@ struct APMergeSheet: View {
     @ViewBuilder private func unusedAutopilot(_ v: APMergeView) -> some View {
         let left = v.repos.filter { m.existing[$0]?.contains(v.run.work) == true }
         let commits = left.compactMap { m.spans["all|" + $0]?.commits }.reduce(0, +)
-        // 엔진 discard 는 실행의 따로 작업 트리를 강제로 지우므로, 작업 트리가 남아 있으면(스토리를 아직 합치거나 버리지 않음) 누르지 못하게 한다
+        // 엔진 discard 는 버리는 가지가 걸린 따로 작업 트리를 강제로 지우므로(3.4.1 부터 다른 가지가 걸려 있으면 남김), 작업 트리가 남아 있으면
+        // (스토리를 아직 합치거나 버리지 않음) 그대로 누르지 못하게 한다
         let wtLeft = v.run.worktreePath.map { FileManager.default.fileExists(atPath: $0) } ?? false
         if !v.run.work.isEmpty, !left.isEmpty, !v.discarded.contains("autopilot"), m.discardLock("autopilot") == nil {
             HStack(spacing: 8) {
@@ -8585,7 +8654,8 @@ struct APMergeSheet: View {
             if m.confirm == "discard:" + s.key {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("스토리 \(s.key) 의 가지를 지웁니다.").boardFont(APType.label, weight: .bold)
-                    apNote(where_ + "스토리 가지\(storyCount > 1 ? " \(storyCount)개" : "")와 작업 가지 \(mine.count - storyCount)개(합치지 못한 작업 가지 포함)가 사라지고 되돌릴 수 없습니다. 실행 기록은 지난 실행에 남습니다.")
+                    apNote(where_ + "스토리 가지\(storyCount > 1 ? " \(storyCount)개" : "")와 작업 가지 \(mine.count - storyCount)개(합치지 못한 작업 가지 포함)가 사라지고 되돌릴 수 없습니다. "
+                           + (m.treeDecisions(source).isEmpty ? "" : m.treeNotes(source) + " ") + "실행 기록은 지난 실행에 남습니다.")
                     HStack(spacing: 6) {
                         APButton(title: "지우기", role: .destructive, enabled: m.discardLock(source) == nil, axid: "ap-merge-discard-\(s.key)-yes") { m.discard(s.key) }
                         APButton(title: "취소", axid: "ap-merge-discard-\(s.key)-no") { m.confirm = nil }

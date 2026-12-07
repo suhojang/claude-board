@@ -320,6 +320,46 @@ private let interpreterRows: [InterpreterRow] = [
         """)
     }
 
+    @Test("git 폴더 자리(3.4.1 판정 샌드박스 쓰기 범위 좁힘): 원래 작업 트리 모드는 공통 worktrees 막기, 따로 작업 트리는 그대로")
+    func git폴더자리() {
+        // 원래 작업 트리 모드(작업 폴더 = 저장소 뿌리): 쓰기 범위에 든 .git 의 worktrees 를 통째로 막는다
+        let inPlace = apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
+        #expect(inPlace.write.isEmpty && inPlace.deny == ["/W/repo/.git/worktrees"])
+        // 원래 작업 트리 모드에서 판정이 저장소 하위 폴더에서 돌면 .git 이 작업 폴더 밖이라 열리므로 그 설정 자리와 worktrees 를 함께 막는다
+        let sub = apJudgeGitPlaces(work: "/W/repo/app", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
+        #expect(sub.write == ["/W/repo/.git"])
+        #expect(sub.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info"].map { "/W/repo/.git/" + $0 } + ["/W/repo/.git/worktrees"])
+        // 따로 작업 트리 모드: 그 작업 트리의 git 폴더만 열고 설정 자리만 막는다(이전과 같음, 공통 worktrees 는 열리지 않아 막을 것이 없다)
+        let wt = apJudgeGitPlaces(work: "/h/.claude-board/worktrees/r1/repo", gitDir: "/W/repo/.git/worktrees/repo", commonDir: "/W/repo/.git")
+        #expect(wt.write == ["/W/repo/.git/worktrees/repo"])
+        #expect(wt.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info"].map { "/W/repo/.git/worktrees/repo/" + $0 })
+        // 공통 git 폴더를 모르면 이전과 같다
+        #expect(apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: nil).deny.isEmpty)
+    }
+
+    @Test("프로필 골든(원래 작업 트리 모드): 쓰기 금지에 공통 git 폴더의 worktrees(3.4.1)")
+    func 골든원래자리() {
+        let places = apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
+        let s = APJudgeSandbox(write: ["/W/repo", "/private/var/folders/x/T/claude-board-judge-r-1"] + places.write,
+                               denyWrite: ["/W/repo/.git/hooks", "/W/repo/.git/config"] + places.deny,
+                               evidence: "/R/runs/r/units/1/evidence/check-0", denyRead: [], socketDirs: [])
+        let (text, skipped) = apJudgeProfile(s)
+        #expect(skipped.isEmpty)
+        #expect(text.contains("""
+        (allow file-write*
+          (subpath "/W/repo")
+          (subpath "/private/var/folders/x/T/claude-board-judge-r-1"))
+        ;; 쓰기 범위 안에서도 막는 곳(자율주행 뿌리·하네스 자리·다른 가지·시나리오 원본 등)
+        (deny file-write*
+          (subpath "/W/repo/.git/hooks")
+          (subpath "/W/repo/.git/config")
+          (subpath "/W/repo/.git/worktrees"))
+        ;; 이번 증거 폴더(뒤 규칙이 이긴다)
+        (allow file-write*
+          (subpath "/R/runs/r/units/1/evidence/check-0"))
+        """))
+    }
+
     @Test("증거 폴더 열기는 쓰기 금지보다 뒤에 온다(뒤 규칙이 이긴다)")
     func 차례() {
         let (t, _) = apJudgeProfile(APJudgeSandbox(write: ["/W"], denyWrite: ["/R"], evidence: "/R/ev", denyRead: [], socketDirs: []))

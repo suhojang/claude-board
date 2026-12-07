@@ -67,6 +67,20 @@ public struct APJudgeSandbox: Equatable, Sendable {
     }
 }
 
+// 판정 샌드박스의 git 폴더 자리(엔진 judgeSandbox 에서 옮김, 3.4.1 판정 샌드박스 쓰기 범위 좁힘). 경로는 진짜 경로로 받는다.
+// - git 폴더가 작업 폴더 밖이면(따로 작업 트리의 <원래>/.git/worktrees/<이름>, 저장소 하위 폴더에서 도는 판정의 .git) 열되(색인 새로 쓰기 등) 그 설정 자리는 막는다.
+// - 원래 작업 트리 모드(git 폴더가 공통 git 폴더 그 자체)면 공통 git 폴더의 worktrees 를 통째로 막는다. 판정은 작업 트리 기록을 쓸 일이 없다.
+//   따로 작업 트리 모드는 그대로다(열린 자리는 그 작업 트리의 git 폴더 하나라 worktrees 의 다른 자리는 이미 막혀 있다)
+public func apJudgeGitPlaces(work: String, gitDir: String, commonDir: String?) -> (write: [String], deny: [String]) {
+    var write: [String] = [], deny: [String] = []
+    if !gitDir.hasPrefix(work + "/") {
+        write.append(gitDir)
+        deny += ["config.worktree", "commondir", "gitdir", "config", "hooks", "info"].map { gitDir + "/" + $0 }
+    }
+    if let c = commonDir, c == gitDir { deny.append(c + "/worktrees") }
+    return (write, deny)
+}
+
 // 판정이 늘 쓸 수 있는 장치 파일(출력 버리기·터미널·난수·dtrace 도우미). /dev/fd 와 터미널은 꼴로
 private let devLiterals = ["/dev/null", "/dev/zero", "/dev/tty", "/dev/dtracehelper", "/dev/random", "/dev/urandom", "/dev/stdout", "/dev/stderr"]
 

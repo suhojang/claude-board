@@ -657,7 +657,8 @@ let defaultNetwork = ["repo.maven.apache.org", "repo1.maven.org", "plugins.gradl
 let harnessEntries = ["CLAUDE.md", ".mcp.json", ".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.local.json", ".claude/rules",
                       ".claude/skills", ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/workflows", ".claude/output-styles",
                       // git 이 commit 에 쓰지 않는 설정 자리 — 여기 core.fsmonitor·hooksPath 를 심으면 엔진이 밖에서 도는 git 이 실행할 수 있다.
-                      // objects·refs·index·HEAD·logs 와 .git/worktrees/<이름>/ 의 commondir·gitdir 은 commit·worktree add 에 필요해 남긴다
+                      // objects·refs·index·HEAD·logs 는 commit 에 필요해 남긴다. .git/worktrees/<이름>/ 의 commondir·gitdir 은 worktree add 때문에 남겼으나
+                      // 원래 작업 트리 모드 단위 세션의 worktree add 는 Claude Code 가 이미 막고(2026-12-07 실측) 공통 worktrees 는 protectDeny 가 막는다(3.4.1)
                       ".git/hooks", ".git/config", ".git/config.worktree", ".git/info", ".git/commondir", ".git/objects/info/alternates",
                       ".git/worktrees/*/config.worktree",
                       ".git/modules/*/hooks", ".git/modules/*/config", ".git/modules/*/config.worktree", ".git/modules/*/info",
@@ -3228,6 +3229,9 @@ final class Engine {
             for d in storyDirs where !writable.hasPrefix(d + "/") { out.append(c + "/refs/heads/" + d) }
             // 따로 작업 트리: 작업 트리 .git 파일과 그 작업 트리 git 폴더의 commondir·gitdir(git 폴더 바꿔치기 막기)
             if let w = i["work_tree"] as? String { out += [w + "/.git", g + "/commondir", g + "/gitdir"] }
+            // 원래 작업 트리 모드(git 폴더가 공통 git 폴더): 공통 git 폴더의 worktrees 도 막는다(3.4.1 받침, 판정 샌드박스와 같은 줄 apJudgeGitPlaces).
+            // 단위 세션에서 git worktree add 는 이 줄 없이도 Claude Code 가 막고 commit 은 그대로 된다(2026-12-07 실측) — 잃는 일이 없다
+            else if realPathLoose(g) == realPathLoose(c) { out.append(c + "/worktrees") }
         }
         return out
     }
@@ -4400,11 +4404,14 @@ final class Engine {
                     home + "/Library/Keychains", home + "/Library/LaunchAgents"]
         deny += harnessDeny([c] + writeRoots)
         if !plain { deny += protectDeny() }
-        // 따로 작업 트리: 그 git 폴더(<원래>/.git/worktrees/<이름>)는 작업 폴더 밖이라 열되(색인 새로 쓰기 등), 그 설정 자리는 막는다
-        let gitDir = safeGit(["rev-parse", "--absolute-git-dir"], cwd: c).trimmingCharacters(in: .whitespacesAndNewlines)
-        if gitDir.hasPrefix("/"), isDir(gitDir), !realPathLoose(gitDir).hasPrefix(realPathLoose(c) + "/") {
-            write.append(gitDir)
-            deny += ["config.worktree", "commondir", "gitdir", "config", "hooks", "info"].map { gitDir + "/" + $0 }
+        // git 폴더 자리(규칙 apJudgeGitPlaces): 따로 작업 트리의 git 폴더(<원래>/.git/worktrees/<이름>)는 작업 폴더 밖이라 열되(색인 새로 쓰기 등)
+        // 그 설정 자리는 막고, 원래 작업 트리 모드면 공통 git 폴더의 worktrees 를 막는다(3.4.1 판정 샌드박스 쓰기 범위 좁힘)
+        let g = safeGit(["rev-parse", "--absolute-git-dir"], cwd: c).trimmingCharacters(in: .whitespacesAndNewlines)
+        if g.hasPrefix("/"), isDir(g) {
+            let cd = safeGit(["rev-parse", "--git-common-dir"], cwd: c).trimmingCharacters(in: .whitespacesAndNewlines)
+            let common = cd.isEmpty ? nil : cd.hasPrefix("/") ? cd : c + "/" + cd
+            let places = apJudgeGitPlaces(work: realPathLoose(c), gitDir: realPathLoose(g), commonDir: common.flatMap { isDir($0) ? realPathLoose($0) : nil })
+            write += places.write; deny += places.deny
         }
         deny += scenarioSources()   // 모든 단위의 시나리오 원본(작업 폴더 쪽)도 판정이 고치지 않게
         let readDeny = engineDeny + readDenyPaths + modelReadDeny
@@ -6072,15 +6079,27 @@ func cmdFinish(_ args: [String]) -> Never {
             for (rr, x) in del where branchExists(rr, x) && !ours(rr, x) { print("  남김: \(repoName(rr)) \(x): \(foreign)"); kept.append((rr, x)) }
             del = del.filter { !branchExists($0.repo, $0.branch) || ours($0.repo, $0.branch) }
         }
-        // 엔진 자신의 작업 트리에 걸린 가지는 먼저 작업 트리를 지워(force) 떼어 내면 된다. 다른 작업 트리에 걸린 것만 거부(모든 저장소를 먼저 본다)
-        var bad: [String] = []
+        // 엔진 자신의 작업 트리에 걸린 가지는 먼저 작업 트리를 지워(force) 떼어 낸다. 다른 작업 트리에 걸린 것만 거부(모든 저장소를 먼저 본다).
+        // 3.4.1(규칙 apDiscardTree): 엔진 작업 트리를 지우는 것은 버리는 가지가 거기 걸려 있을 때만이다. 다른 스토리·자율주행 가지가 걸려 있으면
+        // 그 쪽의 커밋하지 않은 변경이 함께 사라지므로 작업 트리를 남기고, 걸린 것을 읽지 못하면 아무것도 지우지 않는다
+        var bad: [String] = [], drop: [String] = []
         for (r, x) in del {
             if let wt = checkedOut(r)[x], wt != (info[r] as? [String: Any])?["work_tree"] as? String {
                 bad.append("\(repoName(r)): \(x) 가 작업 트리(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요")
             }
         }
+        for r in Set(del.map { $0.repo }).sorted() {
+            guard let w = (info[r] as? [String: Any])?["work_tree"] as? String, isDir(w) else { continue }
+            let wl = gitRun(["worktree", "list", "--porcelain", "-z"], cwd: r, withErr: false)
+            switch apDiscardTree(head: apTreeHead(path: w, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld()),
+                                 discarding: Set(del.filter { $0.repo == r }.map { $0.branch })) {
+            case .remove: drop.append(r)
+            case .keep(let on): print("  작업 트리를 남김: \(w)(" + (on.map { "\($0) 가 걸려 있어 다른 스토리·자율주행 가지의 작업일 수 있음" } ?? "버리는 가지가 걸려 있지 않음") + ")")
+            case .refuse(let why): bad.append("\(repoName(r)): 작업 트리(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다")
+            }
+        }
         if !bad.isEmpty { fail("버리지 않았습니다(아무것도 바꾸지 않음):\n" + bad.map { "  - " + $0 }.joined(separator: "\n")) }
-        for r in Set(del.map { $0.repo }) { if let note = finishWorktreeRemove(r, info, force: true) { print("  " + note) } }
+        for r in drop { if let note = finishWorktreeRemove(r, info, force: true) { print("  " + note) } }
         var gone: [[String: Any]] = []
         if !del.contains(where: { branchExists($0.repo, $0.branch) }) { print("  지울 가지가 없습니다(이미 버렸거나 지워짐).") }
         // 합칠 쪽 가지가 이미 없거나(보드 밖에서 지움) 남겼어도 버린 것으로 적는다(5-3b ④) — 더 합칠 것이 없어 "합치기 기다림"이 남지 않게
@@ -6200,12 +6219,17 @@ func cmdFinish(_ args: [String]) -> Never {
 // 합치기 하나(저장소마다): 모든 저장소를 먼저 계획하고, 하나라도 충돌·거부면(pre 는 부르는 쪽이 먼저 본 까닭) 아무것도 하지 않는다.
 // 한 것을 promoted 줄로, 계획을 지난 뒤 하지 못한 것을 failed 줄로 돌려준다
 func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into: String, id: String, pre: [String] = []) -> (done: [[String: Any]], failed: [[String: Any]]) {
-    struct Plan { var repo, src, srcHead, intoHead, how: String; var tree: String?; var wt: String? }
+    struct Plan { var repo, src, srcHead, intoHead, how: String; var tree: String?; var wt: String?; var pin: [String] = [] }
     var plans: [Plan] = [], bad: [String] = pre
     for (r, s) in refs {
         guard let sh = headOf(r, "refs/heads/" + s) else { bad.append("\(repoName(r)) 에 \(s) 가지가 없습니다(버렸거나 지워짐)"); continue }
         guard let ih = headOf(r, "refs/heads/" + into) else { print("  건너뜀: \(repoName(r)) 에 \(into) 가지가 없습니다"); continue }
-        var p = Plan(repo: r, src: s, srcHead: sh, intoHead: ih, how: "same", tree: nil, wt: checkedOut(r)[into])
+        // 받는 가지가 걸린 작업 트리(3.4.1 합치기 받는 가지 확인 보강, 규칙 apIntoCheckout): 그 자리에서 git 을 돌리기 전에 출발 준비와 같은 git 자리 확인을 거치고
+        // 확인이 준 고정 env 로만 돈다. 확인하지 못하면(같은 가지가 둘 이상에 걸림 포함) 합치지 않는다 — ref 만 옮기는 길로 돌아가지 않는다
+        let wl = gitRun(["worktree", "list", "--porcelain", "-z"], cwd: r, withErr: false)
+        let co = apIntoCheckout(repo: r, into: into, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld(), home: home)
+        var p = Plan(repo: r, src: s, srcHead: sh, intoHead: ih, how: "same", tree: nil, wt: nil)
+        if case .at(let w, let pin) = co { p.wt = w; p.pin = pin }
         if isAncestor(r, sh, ih) { p.how = "same" }
         else if isAncestor(r, ih, sh) { p.how = "ff" }
         else {
@@ -6215,13 +6239,16 @@ func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into
             else if m.code == 1 { bad.append("\(repoName(r)): \(s) 를 \(into) 에 합치면 충돌합니다(\(lines.dropFirst().prefix(5).joined(separator: ", "))). 보드 탭에서 직접 합치세요") }
             else { bad.append("\(repoName(r)): 합칠 tree 를 만들지 못했습니다: \(firstLine(m.out))") }
         }
+        if p.how != "same", case .unknown(let w, let why) = co {
+            bad.append("\(repoName(r)): " + apIntoUnknownText(into: into, path: w, why: why, home: home) + ". 사람이 확인한 뒤 다시 합칩니다")
+        }
         if p.how != "same", let wt = p.wt {
-            if !(gitOut(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], cwd: wt) ?? "x").isEmpty {
+            if !(gitOut(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], cwd: wt, env: p.pin) ?? "x").isEmpty {
                 bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))에 커밋하지 않은 변경이 있어 합치지 않습니다")
             } else if p.how == "ff" || p.tree != nil {
                 // 그 자리 앞으로 감기(merge --ff-only)는 들어올 파일과 같은 이름의 추적하지 않는 파일이 있으면 멈춘다 — 먼저 본다
                 let incoming = Set((gitOut(["diff", "--name-only", "--no-renames", ih, p.tree ?? sh], cwd: r) ?? "").split(separator: "\n").map(String.init))
-                let loose = (gitOut(["--no-optional-locks", "ls-files", "--others", "--exclude-standard"], cwd: wt) ?? "").split(separator: "\n").map(String.init)
+                let loose = (gitOut(["--no-optional-locks", "ls-files", "--others", "--exclude-standard"], cwd: wt, env: p.pin) ?? "").split(separator: "\n").map(String.init)
                 let hit = loose.filter { incoming.contains($0) }
                 if !hit.isEmpty { bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))에 들어올 파일과 같은 이름의 추적하지 않는 파일이 있어 합치지 않습니다(\(hit.prefix(5).joined(separator: ", ")))") }
             }
@@ -6243,7 +6270,7 @@ func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into
             head = c.out
         }
         if p.how != "same" {
-            let up = p.wt.map { gitRun(["merge", "--ff-only", "-q", head], cwd: $0) }
+            let up = p.wt.map { gitRun(["merge", "--ff-only", "-q", head], cwd: $0, env: p.pin) }
                 ?? gitRun(["update-ref", "-m", "autopilot \(id): finish \(p.src) into \(into)", "refs/heads/" + into, head, p.intoHead], cwd: p.repo)
             guard up.code == 0 else { no("\(into) 올리기: \(firstLine(up.out))"); continue }
             print("  합침: \(repoName(p.repo)) \(p.src) → \(into) (\(p.how == "ff" ? "앞으로 감기" : "병합 커밋") \(p.intoHead.prefix(7)) → \(head.prefix(7))\(p.wt == nil ? "" : ", 작업 트리도 함께"))")
