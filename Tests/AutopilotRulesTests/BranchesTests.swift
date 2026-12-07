@@ -457,3 +457,38 @@ private let finishRootRows: [FinishRootRow] = [
         #expect(x.refuse == r.refuse)
     }
 }
+
+// MARK: - 합칠 쪽이 지금 비었는가 (apSourceEmptyNow — 2차 최종 검토 B1)
+
+struct EmptyNowRow: Row {
+    let note: String
+    let recorded: Bool
+    let live: APSourceLive?
+    let want: APEmptyNow
+}
+
+private let emptyNowRows: [EmptyNowRow] = [
+    .init(note: "셋이 다 맞음(적어 둔 끝 머리가 같음·지금 커밋 0·작업 폴더 빔) → 합칠 것 없음", recorded: true, live: APSourceLive(commits: 0, dirty: false), want: .empty),
+    .init(note: "적어 둔 값부터 커밋이 있음 → 보통의 합치기(지금 값은 보지 않음)", recorded: false, live: APSourceLive(commits: 0, dirty: false), want: .recorded),
+    .init(note: "끝 뒤 커밋: 끝난 뒤 사람이 자율주행 가지에서 실패한 할 일을 고쳐 커밋 2개 → 비지 않음(합치기 단추를 둔다)", recorded: true, live: APSourceLive(commits: 2, dirty: false), want: .laterCommits(2)),
+    .init(note: "커밋 안 한 변경: 첫 할 일 도중 멈춰 작업 폴더에 모델이 커밋하지 않은 변경이 남음 → 비지 않음(버리기가 함께 지움)", recorded: true, live: APSourceLive(commits: 0, dirty: true), want: .uncommitted),
+    .init(note: "끝 뒤 커밋과 커밋 안 한 변경이 함께면 커밋을 먼저 알림", recorded: true, live: APSourceLive(commits: 1, dirty: true), want: .laterCommits(1)),
+    .init(note: "모름: 가지를 아직 읽지 않음(읽는 중) → 비지 않은 것으로", recorded: true, live: nil, want: .unknown),
+    .init(note: "모름: 커밋을 세지 못함(가지가 없음·rev-list 실패) → 비지 않은 것으로", recorded: true, live: APSourceLive(commits: nil, dirty: false), want: .unknown),
+    .init(note: "모름: 작업 폴더 status 가 실패 → 비지 않은 것으로", recorded: true, live: APSourceLive(commits: 0, dirty: nil), want: .unknown),
+    .init(note: "커밋을 몰라도 작업 폴더에 변경이 있으면 그 까닭", recorded: true, live: APSourceLive(commits: nil, dirty: true), want: .uncommitted),
+]
+
+@Suite("자율주행 합칠 것 없음: 지금 git 과 함께") struct EmptyNowTests {
+    @Test("적어 둔 값·지금 센 커밋·작업 폴더가 모두 비었을 때만 빈 것, 하나라도 아니거나 모르면 아님", arguments: emptyNowRows)
+    func 표(_ r: EmptyNowRow) {
+        let x = apSourceEmptyNow(recorded: r.recorded, live: r.live)
+        #expect(x == r.want)
+        #expect(x.isEmpty == (r.want == .empty))
+        // 끝 기록은 비었는데 지금 비지 않은 까닭은 버리면 무엇이 사라지는지 알린다(모름·보통 합치기는 따로 알리지 않음)
+        switch r.want {
+        case .laterCommits, .uncommitted: #expect(x.why?.contains("사라집니다") == true)
+        default: #expect(x.why == nil)
+        }
+    }
+}

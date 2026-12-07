@@ -8045,6 +8045,7 @@ struct APMergeView: Equatable {
     var made: [String: [String]] = [:]
     var endHeads: [String: [String: String]] = [:]   // 실행 끝의 가지 머리(branches.end) — 같은 이름으로 다시 만들어진 가지 가리기
     var storyHeads: [String: String] = [:]           // "<스토리 키>|<저장소>" → 스토리 기록의 head
+    var storyBases: [String: String] = [:]           // "<스토리 키>|<저장소>" → 스토리 가지를 만든 때 머리(스토리 기록의 base) — 지금 커밋 세기(2차 최종 검토 B1)
     var promoted: [APPromoted] = []
     var failed: [APFailed] = []                      // 엔진이 저장소 하나에서 하지 못한 것(branches.failed)
     var discarded: Set<String> = []
@@ -8057,7 +8058,9 @@ struct APMergeView: Equatable {
     var harnessChanged: [APChange] = []
     var stories: [APMergeStory] = []
     var withAutopilot = true                 // 자율주행 가지 묶음을 보일지(Jira 실행은 스토리 없는 단위가 있을 때만)
-    var emptySources: Set<String> = []       // 이 실행의 커밋이 없는 합칠 쪽(규칙 apSourceEmpty — 실행 끝 가지 머리가 출발 때와 같음, 디버거 5 고침)
+    var emptySources: Set<String> = []       // 이 실행의 커밋이 없는 합칠 쪽(규칙 apSourceEmpty — 실행 끝 가지 머리가 출발 때와 같음, 디버거 5 고침). 적어 둔 값만 —
+                                             // 화면은 지금 git 으로 센 값과 함께 본다(APMerge.emptyNow, 2차 최종 검토 B1)
+    var sources: [String] = []               // 합칠 쪽(규칙 apMergeSources) — "합칠 것 없음"은 이것이 모두 지금 비었을 때만
     var jira: Bool { !stories.isEmpty }
     // 스토리·자율주행 가지가 마지막으로 합쳐지는 가지(승격 차례에서 자율주행 가지를 받는 마지막 단계, 예 live)
     var lastAuto: String? { steps.last { $0.from == "autopilot" }?.into }
@@ -8078,6 +8081,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     @Published private(set) var existing: [String: Set<String>] = [:]  // 저장소 → 지금 있는 가지
     @Published private(set) var contained: Set<String> = []            // 마지막 자율주행 단계의 가지(live)에 다 들어간 가지("<저장소>|<가지>")
     @Published private(set) var foreign: Set<String> = []              // 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 바뀐 스토리·작업 가지("<저장소>|<가지>")
+    @Published private(set) var live: [String: APSourceLive] = [:]     // 합칠 쪽 → 지금 git 으로 센 커밋·작업 폴더 status(2차 최종 검토 B1, 규칙 apSourceEmptyNow)
     @Published private(set) var reading = false
     @Published private(set) var busy: String?
     @Published private(set) var result: APMergeResult?
@@ -8106,7 +8110,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             guard APStart.shared.shown else { return false }
             APStart.shared.close()
         }
-        if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
+        if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; live = [:]; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
         dir = runDir
         self.fromStart = fromStart
         reload()
@@ -8210,7 +8214,10 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         }
         for (k, val) in br["end"] as? [String: Any] ?? [:] { m.endHeads[k] = (val as? [String: Any] ?? [:]).compactMapValues { $0 as? String } }
         for (k, val) in br["stories"] as? [String: Any] ?? [:] {
-            for (r, e) in apStoryRepos(val) { if let h = e["head"] as? String { m.storyHeads[k + "|" + r] = h } }
+            for (r, e) in apStoryRepos(val) {
+                if let h = e["head"] as? String { m.storyHeads[k + "|" + r] = h }
+                if let b = e["base"] as? String { m.storyBases[k + "|" + r] = b }
+            }
         }
         m.promoted = apPromotedRows(br)
         m.failed = apFailedRows(br)
@@ -8258,6 +8265,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         }
         m.withAutopilot = m.stories.isEmpty || run.units.contains { $0.story == nil }
         m.emptySources = Set((["autopilot"] + st.keys.map { "story:" + $0 }).filter { apSourceEmpty(br, source: $0) })
+        m.sources = apMergeSources(br, stories: m.withAutopilot)
         v = m
         mark = m.repos.isEmpty ? nil : apMergeMark(br, stories: m.withAutopilot)
         markAt = (m.promoted.compactMap(\.at) + (br["discarded"] as? [[String: Any]] ?? []).compactMap { apNum($0["at"]) }).max()
@@ -8360,6 +8368,32 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         if busy != nil { return "엔진이 하는 중입니다" }
         if m.discarded.contains(source) { return "이미 버렸습니다" }
         if let p = m.promoted.first(where: { $0.source == source }) { return "\(p.into) 에 합쳐서 버릴 수 없습니다. 버리기는 합치기 전에만 합니다" }
+        // Jira 실행의 자율주행 가지 버리기는 엔진이 이 실행의 작업 폴더를 강제로 지운다 — 아직 합치거나 버리지 않은 스토리의 작업이 같은 폴더에 걸려 있으면
+        // 잠근다(쓰이지 않은 자율주행 가지 지우기 unusedAutopilot 과 같은 기준, 2차 최종 검토 B1)
+        if source == "autopilot", m.jira, m.withAutopilot, storyWorkLeft(m) { return "작업 폴더가 남아 있고 스토리 작업이 걸려 있습니다. 스토리를 합치거나 버린 뒤 지웁니다" }
+        return nil
+    }
+    // 이 실행의 작업 폴더가 남았고 아직 합치거나 버리지 않은 스토리(가지를 만든 것)가 있다
+    func storyWorkLeft(_ m: APMergeView) -> Bool {
+        let wtLeft = m.run.worktreePath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+        return wtLeft && m.stories.contains { s in
+            !s.made.isEmpty && !m.discarded.contains("story:" + s.key) && !m.promoted.contains { $0.source == "story:" + s.key }
+        }
+    }
+    // 합칠 쪽이 지금 비었는가(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 같고 지금 센 커밋이 0이고 작업 폴더가 빌 때만. 가지를 읽는 동안은 모름
+    func emptyNow(_ source: String) -> APEmptyNow {
+        guard let m = v else { return .recorded }
+        return apSourceEmptyNow(recorded: m.emptySources.contains(source), live: reading ? nil : live[source])
+    }
+    // "합칠 것 없음" 카드와 버리기 주 단추 — 합치기 상태가 합칠 것 없음이고 합칠 쪽 모두 지금도 비었을 때만
+    var nothingNow: Bool {
+        guard let m = v, mark == .nothing, !m.sources.isEmpty else { return false }
+        return m.sources.allSatisfy { emptyNow($0).isEmpty }
+    }
+    // 끝 기록은 비었는데 지금은 비지 않은 까닭(첫 합칠 쪽 것) — 합칠 것 없음 대신 보인다
+    var nothingWhy: String? {
+        guard let m = v, mark == .nothing else { return nil }
+        for s in m.sources { if let w = emptyNow(s).why { return (s.hasPrefix("story:") ? "스토리 \(s.dropFirst(6)): " : "") + w } }
         return nil
     }
 
@@ -8406,7 +8440,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         let g = gen, steps = allSteps(m), lastAuto = m.lastAuto
         reading = true
         // 앞 읽기 값(앞 실행이나 엔진이 한 일 전의 가지)을 그대로 보이지 않게 비운다(5-3b ⑦) — 읽는 동안 단계·저장소 줄·지우기 글은 "읽는 중"
-        plans = [:]; spans = [:]; existing = [:]; contained = []; foreign = []
+        plans = [:]; spans = [:]; existing = [:]; contained = []; foreign = []; live = [:]
         let gitRec = m.gitRec, runWorktree = m.runWorktree
         queue.async {
             var plans: [String: APMergePlan] = [:], spans: [String: APMergePlan] = [:], have: [String: Set<String>] = [:], contained = Set<String>()
@@ -8461,18 +8495,61 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                     let sb = s.storyBranch(t.repo) ?? s.branch
                     spans[t.spanKey] = APMerge.span(t.repo, have[t.repo]?.contains(sb) == true ? sb : (lastAuto ?? sb), t.branch, env: gitPin(t.repo))
                 }
-                guard let live = lastAuto else { continue }
+                guard let liveTo = lastAuto else { continue }
                 for r in Set(s.pairs.map(\.repo)) where have[r] != nil {
-                    guard let lh = apGit(["rev-parse", "-q", "--verify", "refs/heads/\(live)^{commit}"], r, env: gitPin(r)), !lh.isEmpty else { continue }
+                    guard let lh = apGit(["rev-parse", "-q", "--verify", "refs/heads/\(liveTo)^{commit}"], r, env: gitPin(r)), !lh.isEmpty else { continue }
                     for (_, b) in s.pairs.filter({ $0.repo == r }) where have[r]?.contains(b) == true {
                         if apGitRun(["merge-base", "--is-ancestor", "refs/heads/" + b, lh], r, env: gitPin(r)).code == 0 { contained.insert(r + "|" + b) }
                     }
                 }
             }
+            // 합칠 쪽마다 지금 git 으로 센 값(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 비었어도 끝난 뒤의 커밋이나 작업 폴더의 변경이 있으면
+            // 비지 않았다. 커밋은 rev-list 가 실패하거나 가지가 없으면 모름(nil — span 처럼 0 으로 보지 않는다). 작업 폴더는 버리기가 지우는 자리(이 실행의
+            // 따로 작업 트리)와 그 가지가 걸린 폴더의 status(추적하지 않는 파일 포함). 이 실행의 작업 트리는 기록된 git dir 로 박아 돌린다(wtPin, finding 5)
+            var status: [String: Int] = [:]   // 폴더 → 0 깨끗 · 1 변경 있음 · -1 모름
+            func dirty(_ folders: Set<String>) -> Bool? {
+                var any = false
+                for f in folders.sorted() where FileManager.default.fileExists(atPath: f) {
+                    if status[f] == nil {
+                        status[f] = apGit(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], f, env: wtPin[f] ?? []).map { $0.isEmpty ? 0 : 1 } ?? -1
+                    }
+                    if status[f] == -1 { return nil }
+                    if status[f] == 1 { any = true }
+                }
+                return any
+            }
+            func count(_ r: String, _ from: String, _ ref: String) -> Int? {
+                guard have[r]?.contains(ref) == true else { return nil }
+                return apGit(["rev-list", "--count", "\(from)..refs/heads/\(ref)"], r, env: gitPin(r)).flatMap { Int($0) }
+            }
+            func runTrees(_ repos: Set<String>) -> Set<String> { Set(runWorktree.filter { repos.contains($0.value) }.map(\.key)) }
+            var live: [String: APSourceLive] = [:]
+            if m.sources.contains("autopilot"), !m.run.work.isEmpty {
+                var c: Int? = 0
+                for r in m.repos {
+                    guard let b = m.baseHeads[r], let n = count(r, b, m.run.work) else { c = nil; break }
+                    c = c.map { $0 + n }
+                }
+                live["autopilot"] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(m.repos)).union(m.repos.compactMap { wts[$0]?[m.run.work] })))
+            }
+            for s in m.stories where m.sources.contains("story:" + s.key) {
+                var c: Int? = 0
+                for sr in s.made {
+                    guard let b = m.storyBases[s.key + "|" + sr.repo], let n = count(sr.repo, b, sr.branch) else { c = nil; break }
+                    c = c.map { $0 + n }
+                }
+                // 합치지 못한 작업 가지(판정을 통과했지만 스토리 가지에 들이지 못함·실패한 작업)의 스토리 가지에 없는 커밋 — 스토리 버리기가 함께 지운다
+                for t in s.tasks where c != nil && !t.branch.isEmpty && t.merge != "merged" && have[t.repo]?.contains(t.branch) == true {
+                    guard let sb = s.storyBranch(t.repo), have[t.repo]?.contains(sb) == true,
+                          let n = apGit(["rev-list", "--count", "refs/heads/\(sb)..refs/heads/\(t.branch)"], t.repo, env: gitPin(t.repo)).flatMap({ Int($0) }) else { c = nil; break }
+                    c = c.map { $0 + n }
+                }
+                live["story:" + s.key] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(s.made.map(\.repo))).union(s.pairs.compactMap { wts[$0.repo]?[$0.branch] })))
+            }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard self.gen == g else { return }
-                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign
+                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign; self.live = live
                     if var vv = self.v { vv.gitBlocked = blocked; self.v = vv }
                     self.reading = false
                 }
@@ -9195,13 +9272,16 @@ struct APMergeSheet: View {
             }
         } else {
             if m.mark == .nothing {
-                nothingCard(v)   // 이 실행의 커밋이 없음 — 합치기 대신 버리기를 주 단추로(디버거 5 고침)
+                // 이 실행의 커밋이 없음 — 합치기 대신 버리기를 주 단추로(디버거 5 고침). 지금 git 으로도 비었을 때만(2차 최종 검토 B1):
+                // 끝난 뒤의 커밋·작업 폴더의 변경이 있거나 아직 모르면 옛 꼴(합치기 단추와 보조 버리기)이고, 까닭이 있으면 그 까닭을 보인다
+                if m.nothingNow { nothingCard(v) }
+                else if let why = m.nothingWhy { apNote(why, APColor.limit).accessibilityIdentifier("ap-merge-nothing-why") }
             } else if let k = m.mark, k != .waiting {
                 Label(k.label + (m.markAt.map { " · " + apDate($0) } ?? ""), systemImage: "checkmark.circle")
                     .boardFont(APType.body, weight: .semibold).foregroundStyle(APColor.ok)
                     .accessibilityIdentifier("ap-merge-state")
             }
-            if !v.run.active, m.mark != .nothing { apNote("누를 때만 합칩니다. 자동으로 합치지 않습니다.") }
+            if !v.run.active, !m.nothingNow { apNote("누를 때만 합칩니다. 자동으로 합치지 않습니다.") }
             stepsContent(v)
         }
     }
@@ -9282,7 +9362,7 @@ struct APMergeSheet: View {
     @ViewBuilder private func stepsContent(_ v: APMergeView) -> some View {
         if v.jira {
             ForEach(v.stories) { s in storyBox(v, s) }
-            if v.withAutopilot { stepsBox(v, title: "스토리 없는 할 일 · 자율주행 가지", steps: m.autopilotSteps(v)); discardBox(v, main: v.emptySources.contains("autopilot")) }
+            if v.withAutopilot { stepsBox(v, title: "스토리 없는 할 일 · 자율주행 가지", steps: m.autopilotSteps(v)); discardBox(v, main: m.emptyNow("autopilot").isEmpty) }
             else { unusedAutopilot(v) }
             let ps = m.promoteSteps(v)
             if !ps.isEmpty {
@@ -9292,7 +9372,7 @@ struct APMergeSheet: View {
             }
         } else {
             stepsBox(v, title: nil, steps: m.autopilotSteps(v) + m.promoteSteps(v))
-            discardBox(v, main: v.emptySources.contains("autopilot"))
+            discardBox(v, main: m.emptyNow("autopilot").isEmpty)
         }
     }
 
@@ -9383,8 +9463,9 @@ struct APMergeSheet: View {
         if let a = st.after { info.append("\(a) 에 합친 뒤에만") }
         let planCovers = ps.contains { ["conflict", "error", "nosrc"].contains($0.plan?.state ?? "") || $0.plan?.wtDirty == true }
         let orderWait = !m.afterDone(st)
-        // 이 실행의 커밋이 없는 합칠 쪽(디버거 5 고침) — 받는 가지에 없는 커밋은 출발 가지에만 있던 것이라 합치기 단추를 두지 않는다
-        let empty = did == nil && v.emptySources.contains(st.source)
+        // 이 실행의 커밋이 없는 합칠 쪽(디버거 5 고침) — 받는 가지에 없는 커밋은 출발 가지에만 있던 것이라 합치기 단추를 두지 않는다.
+        // 적어 둔 끝 머리와 지금 git(끝난 뒤 커밋·작업 폴더 변경)이 모두 비었을 때만(2차 최종 검토 B1)
+        let empty = did == nil && m.emptyNow(st.source).isEmpty
         if empty, let i = info.firstIndex(where: { $0.hasPrefix("\(st.into) 에 없는 커밋") }) { info[i] = "이 실행의 커밋 없음" }
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -9553,7 +9634,8 @@ struct APMergeSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(v.run.mode == "worktree" ? "가지와 자율주행 작업 폴더를 지웁니다." : "가지를 지웁니다.").boardFont(APType.label, weight: .bold)
                     apNote((v.repos.count > 1 ? "저장소 \(v.repos.count)개의 " : "") + "\(v.run.work) 가지의 커밋 \(commits)개" + (v.run.mode == "worktree" ? "와 작업 폴더가" : "가")
-                           + " 사라지고 되돌릴 수 없습니다. " + (v.run.inPlace ? "원래 폴더는 이미 출발 때 가지로 돌아와 있습니다. " : "") + "실행 기록과 보고서는 지난 실행에 남습니다.")
+                           + " 사라지고 되돌릴 수 없습니다. " + (m.live["autopilot"]?.dirty == true ? "작업 폴더의 커밋하지 않은 변경(추적하지 않는 파일 포함)도 함께 사라집니다. " : "")
+                           + (v.run.inPlace ? "원래 폴더는 이미 출발 때 가지로 돌아와 있습니다. " : "") + "실행 기록과 보고서는 지난 실행에 남습니다.")
                     HStack(spacing: 6) {
                         APButton(title: "지우기", role: .destructive, enabled: lock == nil, axid: "ap-merge-discard-yes") { m.discard(nil) }
                         APButton(title: "취소", axid: "ap-merge-discard-no") { m.confirm = nil }

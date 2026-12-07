@@ -113,6 +113,48 @@ public func apSourceEmpty(_ br: [String: Any], source: String) -> Bool {
     return made.allSatisfy { e in text(e["head"]).map { $0 == text(e["base"]) } ?? false }
 }
 
+// 보드가 지금 git 으로 본 합칠 쪽 하나(2026-12-07 화면 다시 짜기 2차 최종 검토 B1) — 실행 끝에 적어 둔 머리(apSourceEmpty)만 보면 끝난 뒤
+// 사람이 그 가지에 한 커밋이나 작업 폴더에 남은 커밋하지 않은 변경을 모른다. 버리기는 가지와 작업 폴더를 지우므로(엔진 finish discard 는 작업 폴더를
+// --force 로 지움) 지금 git 으로 센 값을 함께 본다. 모르면 nil
+public struct APSourceLive: Equatable, Sendable {
+    // 지금 git 으로 센 이 실행 쪽 커밋 — autopilot: 저장소마다 출발 머리..자율주행 가지, story: 저장소마다 스토리 가지를 만든 때 머리..스토리 가지와
+    // 합치지 못한 작업 가지의 스토리 가지에 없는 커밋. 가지를 읽지 못했거나(읽는 중·보드가 돌리지 않은 저장소) 가지가 없으면 nil
+    public var commits: Int?
+    // 버리기가 지울 작업 폴더(이 실행의 따로 작업 트리, 그 가지가 걸린 폴더)의 git status --porcelain(추적하지 않는 파일 포함)에 무엇이 있다.
+    // 볼 폴더가 없으면 false, status 가 실패하면 nil
+    public var dirty: Bool?
+    public init(commits: Int?, dirty: Bool?) { self.commits = commits; self.dirty = dirty }
+}
+
+// 합칠 쪽이 지금 비었는가(B1) — 셋이 다 맞을 때만 빈 것: ① 적어 둔 값이 같음(apSourceEmpty) ② 지금 센 커밋이 0 ③ 작업 폴더가 빔.
+// 하나라도 아니거나 모르면 비지 않은 것으로 보고 보드는 옛 꼴(합치기 단추와 보조 버리기, "잃는 것이 없습니다" 장담 없음)로 그린다
+public enum APEmptyNow: Equatable, Sendable {
+    case empty                 // 셋이 다 맞음 — 합칠 것 없음, 버리기가 주 단추
+    case recorded              // 실행 끝 기록부터 이 실행의 커밋이 있음(보통의 합치기)
+    case laterCommits(Int)     // 끝 기록은 비었지만 지금 그 가지에 이 실행 쪽 커밋이 있음(끝난 뒤 사람이 커밋 등)
+    case uncommitted           // 끝 기록·커밋은 비었지만 작업 폴더에 커밋하지 않은 변경·추적하지 않는 파일이 있음
+    case unknown               // 끝 기록은 비었지만 지금 git 을 아직 읽지 못했거나 읽지 못함
+
+    public var isEmpty: Bool { self == .empty }
+    // 끝 기록은 비었는데 지금은 비지 않은 까닭(보드 글, 없으면 nil) — 버리면 무엇이 사라지는지
+    public var why: String? {
+        switch self {
+        case .laterCommits(let n): "실행이 끝난 뒤 이 가지에 커밋 \(n)개가 생겼습니다. 바뀐 줄을 보고 합치거나, 버리면 그 커밋도 사라집니다."
+        case .uncommitted: "작업 폴더에 커밋하지 않은 변경(추적하지 않는 파일 포함)이 있습니다. 버리면 작업 폴더와 함께 사라집니다."
+        default: nil
+        }
+    }
+}
+
+public func apSourceEmptyNow(recorded: Bool, live: APSourceLive?) -> APEmptyNow {
+    guard recorded else { return .recorded }
+    guard let live else { return .unknown }
+    if let c = live.commits, c > 0 { return .laterCommits(c) }
+    if live.dirty == true { return .uncommitted }
+    guard live.commits != nil, live.dirty != nil else { return .unknown }
+    return .empty
+}
+
 // 버린 합칠 쪽(branches.discarded 의 source)
 private func apDiscardedSources(_ br: [String: Any]) -> Set<String> {
     Set((br["discarded"] as? [[String: Any]] ?? []).compactMap { $0["source"] as? String })
