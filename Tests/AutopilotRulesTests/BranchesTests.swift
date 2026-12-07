@@ -509,6 +509,50 @@ private let emptyNowRows: [EmptyNowRow] = [
     }
 }
 
+// MARK: - 제한 시간을 둔 git 읽기 → 지금 값 (apStatusDirty·apRevCount — 2차 최종 검토 2 N1)
+
+struct GitReadRow: Row {
+    let note: String
+    let status: APGitRead     // 작업 폴더 git status --porcelain
+    let count: APGitRead      // rev-list --count
+    let dirty: Bool?
+    let commits: Int?
+    let want: APEmptyNow      // 끝 기록이 비었을 때(recorded 참) 판정
+}
+
+private let gitReadRows: [GitReadRow] = [
+    .init(note: "둘 다 끝남·빈 status·0개 → 합칠 것 없음", status: .done(code: 0, out: ""), count: .done(code: 0, out: "0\n"),
+          dirty: false, commits: 0, want: .empty),
+    .init(note: "status 에 추적하지 않는 파일 → 커밋 안 한 변경", status: .done(code: 0, out: "?? new.txt\n"), count: .done(code: 0, out: "0"),
+          dirty: true, commits: 0, want: .uncommitted),
+    .init(note: "시간 넘음: 작업 폴더의 FIFO(.gitignore)를 git status 가 열고 멈춤 → 끊고 모름(빈 것으로 보지 않음)",
+          status: .timedOut, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
+    .init(note: "시간 넘음: 중첩 폴더 .git/HEAD 가 FIFO → 모름", status: .timedOut, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
+    .init(note: "띄우지 못함 → 모름", status: .failed, count: .done(code: 0, out: "0"), dirty: nil, commits: 0, want: .unknown),
+    .init(note: "status 가 0 아닌 종료(끊긴 뒤 출력 일부가 남아도) → 모름", status: .done(code: 137, out: " M a.txt"), count: .done(code: 0, out: "0"),
+          dirty: nil, commits: 0, want: .unknown),
+    .init(note: "rev-list 시간 넘음 → 커밋 모름 → 모름", status: .done(code: 0, out: ""), count: .timedOut, dirty: false, commits: nil, want: .unknown),
+    .init(note: "rev-list 출력이 숫자가 아님 → 모름", status: .done(code: 0, out: ""), count: .done(code: 0, out: "x"), dirty: false, commits: nil, want: .unknown),
+    .init(note: "rev-list 시간 넘음이어도 작업 폴더에 변경이 있으면 그 까닭", status: .done(code: 0, out: " M a.txt"), count: .timedOut,
+          dirty: true, commits: nil, want: .uncommitted),
+    .init(note: "끝 뒤 커밋 3개", status: .done(code: 0, out: ""), count: .done(code: 0, out: "3\n"), dirty: false, commits: 3, want: .laterCommits(3)),
+]
+
+@Suite("자율주행 합칠 것 없음: 제한 시간을 둔 git 읽기") struct GitReadTests {
+    @Test("시간 넘음·띄우지 못함·0 아닌 종료는 모두 모름이고, 모르면 빈 것으로 보지 않는다", arguments: gitReadRows)
+    func 표(_ r: GitReadRow) {
+        #expect(apStatusDirty(r.status) == r.dirty)
+        #expect(apRevCount(r.count) == r.commits)
+        #expect(apSourceEmptyNow(recorded: true, live: APSourceLive(commits: apRevCount(r.count), dirty: apStatusDirty(r.status))) == r.want)
+    }
+    @Test("제한 시간은 10초, 끊겼을 때 글은 모름을 알리고 긴 줄표를 쓰지 않는다")
+    func 시간() {
+        #expect(apLiveGitSeconds == 10)
+        #expect(apLiveGitLateText.contains("10초") && apLiveGitLateText.contains("없는지 몰라"))
+        #expect(!apLiveGitLateText.contains("—"))
+    }
+}
+
 // MARK: - 정리 기다림 (apCleanupOpen — 2차 최종 검토 G3)
 
 struct CleanupRow: Row {

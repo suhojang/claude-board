@@ -161,6 +161,30 @@ public func apSourceEmptyNow(recorded: Bool, live: APSourceLive?) -> APEmptyNow 
     return .empty
 }
 
+// 보드가 제한 시간을 두고 돌린 git 읽기 하나의 결과(2026-12-07 2차 최종 검토 2 N1). 모델이 쓸 수 있던 작업 폴더에 FIFO(.gitignore·.gitattributes·
+// 중첩 폴더의 .git/HEAD)가 있으면 git status 가 그것을 열고 쓰는 쪽이 올 때까지 끝나지 않는다(git 2.50 실측: --untracked-files=normal 은 .gitignore·
+// 중첩 .git/HEAD 에서, --untracked-files=no 도 .gitattributes 와 내용을 견줘야 하는 추적 파일에서 멈춤. 막는 git 설정은 찾지 못함). 그래서 보드는
+// 제한 시간(apLiveGitSeconds)이 지나면 그 git 과 자식(process group)을 끝내고 timedOut 으로 둔다 — 결과는 모름이다
+public enum APGitRead: Equatable, Sendable {
+    case done(code: Int32, out: String)   // 끝남(종료 코드·표준 출력)
+    case timedOut                         // 제한 시간이 지나 끝냄
+    case failed                           // 띄우지 못함
+}
+public let apLiveGitSeconds: Double = 10
+// 시간이 넘어 끊긴 읽기가 있었을 때 결과 리뷰에 보이는 글(합칠 것 없음 자리)
+public let apLiveGitLateText = "작업 폴더의 git 읽기가 \(Int(apLiveGitSeconds))초 안에 끝나지 않아 끊었습니다(작업 폴더에 FIFO 같은 특수 파일이 있을 수 있습니다). "
+    + "합칠 것이 없는지 몰라 합치기 단추를 그대로 둡니다. 저장소를 확인한 뒤 다시 보기를 누릅니다."
+// git status --porcelain 결과 → 작업 폴더에 무엇이 있는가. 시간 넘음·띄우지 못함·0 아닌 종료는 모름(nil)
+public func apStatusDirty(_ r: APGitRead) -> Bool? {
+    guard case .done(let code, let out) = r, code == 0 else { return nil }
+    return !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+// git rev-list --count 결과 → 커밋 수. 시간 넘음·띄우지 못함·0 아닌 종료·숫자 아님은 모름(nil)
+public func apRevCount(_ r: APGitRead) -> Int? {
+    guard case .done(let code, let out) = r, code == 0 else { return nil }
+    return Int(out.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 >= 0 ? $0 : nil }
+}
+
 // 버린 합칠 쪽(branches.discarded 의 source)
 private func apDiscardedSources(_ br: [String: Any]) -> Set<String> {
     Set((br["discarded"] as? [[String: Any]] ?? []).compactMap { $0["source"] as? String })

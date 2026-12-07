@@ -3252,9 +3252,75 @@ func apGit(_ args: [String], _ cwd: String, env: [String] = []) -> String? {
     return p.terminationStatus == 0 ? String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : nil
 }
 
+// 제한 시간이 있는 보드 git 읽기(2026-12-07 2차 최종 검토 2 N1, 규칙 APGitRead) — 모델이 쓸 수 있던 작업 폴더의 FIFO(.gitignore·.gitattributes·
+// 중첩 폴더의 .git/HEAD)를 git 이 열면 쓰는 쪽이 올 때까지 끝나지 않는다(막는 git 설정은 없음, 실측). apGit 과 같은 보호·env 로 띄우되 새 process group 에서
+// 돌리고(posix_spawn, Foundation Process 는 group 을 정할 수 없다), seconds 가 지나면 그 group 을 SIGKILL 로 끝내고 timedOut — 부르는 쪽은 모름으로 둔다.
+// 작업 폴더는 git -C 로 넘긴다(앱 전체의 작업 폴더를 바꾸지 않게). 물려받는 fd 는 표준 입출력 셋뿐(POSIX_SPAWN_CLOEXEC_DEFAULT)
+func apGitTimed(_ args: [String], _ cwd: String, env: [String] = [], seconds: Double = apLiveGitSeconds) -> APGitRead {
+    var fds: [Int32] = [0, 0]
+    guard pipe(&fds) == 0 else { return .failed }
+    let (rd, wr) = (fds[0], fds[1])
+    var fa: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&fa)
+    defer { posix_spawn_file_actions_destroy(&fa) }
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+    posix_spawn_file_actions_adddup2(&fa, wr, 1)
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    posix_spawnattr_setflags(&attr, Int16(Int32(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT)))
+    posix_spawnattr_setpgroup(&attr, 0)
+    var all = sigset_t(); sigfillset(&all); posix_spawnattr_setsigdefault(&attr, &all)
+    var none = sigset_t(); sigemptyset(&none); posix_spawnattr_setsigmask(&attr, &none)
+    let argv = ["/usr/bin/git", "-C", cwd] + apGitHardenC + args
+    let envv = apGitEnv(env).map { "\($0.key)=\($0.value)" }
+    let cargv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
+    let cenv: [UnsafeMutablePointer<CChar>?] = envv.map { strdup($0) } + [nil]
+    defer { cargv.forEach { free($0) }; cenv.forEach { free($0) } }
+    var pid: pid_t = 0
+    let rc = posix_spawn(&pid, "/usr/bin/git", &fa, &attr, cargv, cenv)
+    close(wr)
+    guard rc == 0, pid > 0 else { close(rd); return .failed }
+    // 읽기와 기다리기는 따로 스레드에서(출력이 파이프 크기를 넘어도 막히지 않게). 둘 다 끝나야 done
+    final class Box: @unchecked Sendable { var data = Data(); var status: Int32 = 0 }
+    let box = Box(), done = DispatchGroup()
+    done.enter()
+    DispatchQueue.global(qos: .utility).async {
+        var buf = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let n = read(rd, &buf, buf.count)
+            if n > 0 { box.data.append(buf, count: n); continue }
+            if n < 0, errno == EINTR { continue }
+            break
+        }
+        close(rd)
+        done.leave()
+    }
+    done.enter()
+    DispatchQueue.global(qos: .utility).async {
+        var st: Int32 = 0
+        while waitpid(pid, &st, 0) < 0, errno == EINTR {}
+        box.status = st
+        done.leave()
+    }
+    if done.wait(timeout: .now() + seconds) == .timedOut {
+        killpg(pid, SIGKILL)   // git 과 그 자식(같은 group)까지
+        _ = done.wait(timeout: .now() + 2)   // 끝낸 뒤 거두기(group 밖으로 나간 자식이 파이프를 쥐면 읽기 스레드는 남는다 — 결과는 이미 모름)
+        return .timedOut
+    }
+    let st = box.status
+    // WIFEXITED·WEXITSTATUS(매크로는 Swift 에 오지 않는다)
+    let code: Int32 = (st & 0x7f) == 0 ? (st >> 8) & 0xff : 128 + (st & 0x7f)
+    return .done(code: code, out: String(decoding: box.data, as: UTF8.self))
+}
+
 // 출발 준비 git 자리 확인의 진짜 어댑터(규칙 apPrepGitCheck, 다듬기 ⑬-1 ④) — 파일 시스템은 lstat 으로만(바로 가기를 따라가지 않음), git 설정은
 // git config --file --no-includes(저장소를 찾지 않게 / 에서, 보통 파일만 — FIFO 로 멈추지 않게), 색인은 확인을 지난 git 폴더로 박은 보호 git 으로만 읽는다
 struct APBoardPrepGit: APPrepGitWorld {
+    // 색인 읽기(ls-files·ls-tree)의 제한 시간(초) — 결과 리뷰의 작업 폴더 읽기만 준다(2차 최종 검토 2 N1: 모델이 쓸 수 있던 git 폴더의 색인이 FIFO 여도
+    // 끝나게). nil 이면 지금처럼 제한 없이(출발 준비)
+    var limit: Double? = nil
     private func mode(_ p: String) -> mode_t? { var st = stat(); return lstat(p, &st) == 0 ? st.st_mode & S_IFMT : nil }
     func entry(_ dir: String) -> APGitEntry? {
         let p = (dir == "/" ? "" : dir) + "/.git"
@@ -3308,12 +3374,19 @@ struct APBoardPrepGit: APPrepGitWorld {
     }
     func submodules(top: String, pin: [String]) -> (gitlinks: [String], gitmodules: Bool)? {
         // pin: 확인한 git 폴더·공통 git 폴더·작업 트리와 늦은 받기·전송 프로토콜 막음(규칙 APPrepGit.pin, 보안 검토 고침 6·8)
-        let ls = apGitRun(["-c", "core.quotePath=false", "ls-files", "-s", "-z"], top, env: pin)
+        // 제한 시간이 있으면 넘었을 때 실패(-1)로 — 색인을 읽지 못한 것과 같이 닫힌 쪽
+        func run(_ args: [String]) -> (code: Int32, out: String) {
+            guard let t = limit else { return apGitRun(args, top, env: pin) }
+            guard case .done(let c, let o) = apGitTimed(args, top, env: pin, seconds: t) else { return (-1, "") }
+            return (c, o.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let ls = run(["-c", "core.quotePath=false", "ls-files", "-s", "-z"])
         guard ls.code == 0 else { return nil }
         // HEAD 의 .gitmodules 는 트리 줄만 본다(ls-tree — 부분 복제에서 빠진 blob 을 찾지 않게)
+        func some(_ args: [String]) -> Bool { let r = run(args); return r.code == 0 && !r.out.isEmpty }
         let gm = mode(top + "/.gitmodules") != nil
-            || !(apGit(["ls-files", "-s", "-z", "--", ".gitmodules"], top, env: pin) ?? "").isEmpty
-            || !(apGit(["ls-tree", "HEAD", "--", ".gitmodules"], top, env: pin) ?? "").isEmpty
+            || some(["ls-files", "-s", "-z", "--", ".gitmodules"])
+            || some(["ls-tree", "HEAD", "--", ".gitmodules"])
         return (apGitlinkPaths(lsFilesZ: ls.out), gm)
     }
 }
@@ -8136,6 +8209,8 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     @Published private(set) var foreign: Set<String> = []              // 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 바뀐 스토리·작업 가지("<저장소>|<가지>")
     @Published private(set) var live: [String: APSourceLive] = [:]     // 합칠 쪽 → 지금 git 으로 센 커밋·작업 폴더 status(2차 최종 검토 B1, 규칙 apSourceEmptyNow)
     @Published private(set) var reading = false
+    @Published private(set) var liveReading = false                    // 합칠 쪽 지금 값(live)을 읽는 중 — 그동안 합칠 것 없음은 모름(2차 최종 검토 2 N1)
+    @Published private(set) var liveLate = false                       // 그 읽기의 git 이 제한 시간을 넘어 끊겼다(작업 폴더의 FIFO 등)
     @Published private(set) var busy: String?
     @Published private(set) var result: APMergeResult?
     @Published var confirm: String?                                    // 화면 안 확인 중인 것(discard·discard:<키>·unmerged:<키>)
@@ -8146,6 +8221,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     @Published private(set) var shown = false
     private(set) var dir = ""
     private let queue = DispatchQueue(label: "claude-board.autopilot.merge")
+    private let liveQueue = DispatchQueue(label: "claude-board.autopilot.merge-live")   // 합칠 쪽 지금 값 읽기(합치기·버리기의 직렬 큐를 막지 않게, N1)
     private var gen = 0
     private var sheet: NSWindow?
     private var resizeWatch: NSObjectProtocol?
@@ -8163,7 +8239,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             guard APStart.shared.shown else { return false }
             APStart.shared.close()
         }
-        if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; live = [:]; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
+        if runDir != dir { plans = [:]; spans = [:]; existing = [:]; contained = []; live = [:]; liveLate = false; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:] }
         dir = runDir
         self.fromStart = fromStart
         reload()
@@ -8433,10 +8509,10 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             !s.made.isEmpty && !m.discarded.contains("story:" + s.key) && !m.promoted.contains { $0.source == "story:" + s.key }
         }
     }
-    // 합칠 쪽이 지금 비었는가(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 같고 지금 센 커밋이 0이고 작업 폴더가 빌 때만. 가지를 읽는 동안은 모름
+    // 합칠 쪽이 지금 비었는가(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 같고 지금 센 커밋이 0이고 작업 폴더가 빌 때만. 가지·작업 폴더를 읽는 동안은 모름
     func emptyNow(_ source: String) -> APEmptyNow {
         guard let m = v else { return .recorded }
-        return apSourceEmptyNow(recorded: m.emptySources.contains(source), live: reading ? nil : live[source])
+        return apSourceEmptyNow(recorded: m.emptySources.contains(source), live: reading || liveReading ? nil : live[source])
     }
     // "합칠 것 없음" 카드와 버리기 주 단추 — 합치기 상태가 합칠 것 없음이고 합칠 쪽 모두 지금도 비었을 때만
     var nothingNow: Bool {
@@ -8491,10 +8567,10 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         guard let m = v else { return }
         gen += 1
         let g = gen, steps = allSteps(m), lastAuto = m.lastAuto
-        reading = true
+        reading = true; liveReading = true; liveLate = false
         // 앞 읽기 값(앞 실행이나 엔진이 한 일 전의 가지)을 그대로 보이지 않게 비운다(5-3b ⑦) — 읽는 동안 단계·저장소 줄·지우기 글은 "읽는 중"
         plans = [:]; spans = [:]; existing = [:]; contained = []; foreign = []; live = [:]
-        let gitRec = m.gitRec, runWorktree = m.runWorktree
+        let gitRec = m.gitRec, runWorktree = m.runWorktree, d = dir, liveQueue = liveQueue
         queue.async {
             var plans: [String: APMergePlan] = [:], spans: [String: APMergePlan] = [:], have: [String: Set<String>] = [:], contained = Set<String>()
             var wts: [String: [String: String]] = [:], heads: [String: [String: String]] = [:], foreign = Set<String>()
@@ -8556,76 +8632,101 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                     }
                 }
             }
-            // 합칠 쪽마다 지금 git 으로 센 값(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 비었어도 끝난 뒤의 커밋이나 작업 폴더의 변경이 있으면
-            // 비지 않았다. 커밋은 rev-list 가 실패하거나 가지가 없으면 모름(nil — span 처럼 0 으로 보지 않는다). 작업 폴더는 버리기가 지우는 자리(이 실행의
-            // 따로 작업 트리)와 그 가지가 걸린 폴더의 status(추적하지 않는 파일 포함).
-            // 보안 검토 고침(같은 날): 모델이 쓸 수 있던 작업 폴더에서 박지 않은 채 status 를 돌리면 그 자리 설정(core.fsmonitor·filter)이 보드 권한으로 돈다.
-            // 그래서 이 읽기(status·rev-list)는 출발 준비와 같은 git 자리 확인(규칙 apPrepGitCheck, 진짜 어댑터 APBoardPrepGit)을 지난 저장소 뿌리에서만,
-            // 확인이 준 env(GIT_DIR·GIT_COMMON_DIR·GIT_WORK_TREE·늦은 받기 끔·전송 막기, 물려받은 GIT_* 뺌 — apPrepGitEnv)로 돌린다(규칙 apStatusPin).
-            // 이 실행의 따로 작업 트리는 그 git 폴더가 실행 기록(work_git_dir)과 같아야 한다. 경로는 모두 실제 경로로 푼 뒤 견준다.
-            // 고정이 없거나 확인에 걸린 폴더는 git 을 돌리지 않고 모름(nil) — 합칠 것 없음은 모르면 옛 꼴(합치기 단추, 보조 버리기)
-            var pinOf: [String: [String]] = [:]   // 실제 경로 → 박는 env(빈 배열이면 확인에 걸림·고정 없음)
-            let recWork = Dictionary(gitRec.compactMap { r, rec in rec.workGitDir.map { (r, apCanonical($0)) } }, uniquingKeysWith: { a, _ in a })
-            let treeRepo = Dictionary(runWorktree.map { (apCanonical($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })   // 실제 경로 → 저장소
-            func checkedPin(_ folder: String) -> [String]? {
-                let f = apCanonical(folder)
-                if pinOf[f] == nil {
-                    let work = treeRepo[f].flatMap { recWork[$0] }
-                    pinOf[f] = apStatusPin(real: f, check: apPrepGit(f, records: gitRec), workGitDir: work) ?? []
-                }
-                return pinOf[f]!.isEmpty ? nil : pinOf[f]
-            }
-            var status: [String: Int] = [:]   // 실제 경로 → 0 깨끗 · 1 변경 있음 · -1 모름(확인에 걸림·고정 없음·status 실패)
-            func dirty(_ folders: [String]) -> Bool? {
-                var any = false
-                for f in Set(folders.map(apCanonical)).sorted() where FileManager.default.fileExists(atPath: f) {
-                    if status[f] == nil {
-                        status[f] = checkedPin(f).flatMap { pin in
-                            apGit(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], f, env: pin).map { $0.isEmpty ? 0 : 1 }
-                        } ?? -1
-                    }
-                    if status[f] == -1 { return nil }
-                    if status[f] == 1 { any = true }
-                }
-                return any
-            }
-            // 커밋 세기도 확인을 지난 저장소 뿌리의 env 로(ref·객체만 읽지만 늦은 받기·전송을 막는다). 확인에 걸리면 모름
-            func count(_ r: String, _ from: String, _ ref: String) -> Int? {
-                guard have[r]?.contains(ref) == true, let pin = checkedPin(r) else { return nil }
-                return apGit(["rev-list", "--count", from + "..refs/heads/" + ref], r, env: pin).flatMap { Int($0) }
-            }
-            func runTrees(_ repos: Set<String>) -> [String] { runWorktree.filter { repos.contains($0.value) }.map(\.key) }
-            var live: [String: APSourceLive] = [:]
-            if m.sources.contains("autopilot"), !m.run.work.isEmpty {
-                var c: Int? = 0
-                for r in m.repos {
-                    guard let b = m.baseHeads[r], let n = count(r, b, m.run.work) else { c = nil; break }
-                    c = c.map { $0 + n }
-                }
-                live["autopilot"] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(m.repos)) + m.repos.compactMap { wts[$0]?[m.run.work] }))
-            }
-            for s in m.stories where m.sources.contains("story:" + s.key) {
-                var c: Int? = 0
-                for sr in s.made {
-                    guard let b = m.storyBases[s.key + "|" + sr.repo], let n = count(sr.repo, b, sr.branch) else { c = nil; break }
-                    c = c.map { $0 + n }
-                }
-                // 합치지 못한 작업 가지(판정을 통과했지만 스토리 가지에 들이지 못함·실패한 작업)의 스토리 가지에 없는 커밋 — 스토리 버리기가 함께 지운다
-                for t in s.tasks where c != nil && !t.branch.isEmpty && t.merge != "merged" && have[t.repo]?.contains(t.branch) == true {
-                    guard let sb = s.storyBranch(t.repo), have[t.repo]?.contains(sb) == true, let n = count(t.repo, "refs/heads/" + sb, t.branch) else { c = nil; break }
-                    c = c.map { $0 + n }
-                }
-                live["story:" + s.key] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(s.made.map(\.repo))) + s.pairs.compactMap { wts[$0.repo]?[$0.branch] }))
-            }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard self.gen == g else { return }
-                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign; self.live = live
+                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign
                     if var vv = self.v { vv.gitBlocked = blocked; self.v = vv }
                     self.reading = false
                 }
             }
+            // 합칠 쪽마다 지금 git 으로 센 값(B1)은 직렬 큐 밖에서(2차 최종 검토 2 N1, readLive) — 늦게 와도 세대·실행이 같을 때만 받는다
+            let (haveNow, wtsNow) = (have, wts)
+            liveQueue.async {
+                let r = APMerge.readLive(m, have: haveNow, wts: wtsNow)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard self.gen == g, self.dir == d else { return }
+                        self.live = r.live; self.liveLate = r.late; self.liveReading = false
+                    }
+                }
+            }
         }
+    }
+
+    nonisolated static func readLive(_ m: APMergeView, have: [String: Set<String>], wts: [String: [String: String]]) -> (live: [String: APSourceLive], late: Bool) {
+        // 합칠 쪽마다 지금 git 으로 센 값(2차 최종 검토 B1, 규칙 apSourceEmptyNow) — 적어 둔 끝 머리가 비었어도 끝난 뒤의 커밋이나 작업 폴더의 변경이 있으면
+        // 비지 않았다. 커밋은 rev-list 가 실패하거나 가지가 없으면 모름(nil — span 처럼 0 으로 보지 않는다). 작업 폴더는 버리기가 지우는 자리(이 실행의
+        // 따로 작업 트리)와 그 가지가 걸린 폴더의 status(추적하지 않는 파일 포함).
+        // 보안 검토 고침(같은 날): 모델이 쓸 수 있던 작업 폴더에서 박지 않은 채 status 를 돌리면 그 자리 설정(core.fsmonitor·filter)이 보드 권한으로 돈다.
+        // 그래서 이 읽기(status·rev-list)는 출발 준비와 같은 git 자리 확인(규칙 apPrepGitCheck, 진짜 어댑터 APBoardPrepGit)을 지난 저장소 뿌리에서만,
+        // 확인이 준 env(GIT_DIR·GIT_COMMON_DIR·GIT_WORK_TREE·늦은 받기 끔·전송 막기, 물려받은 GIT_* 뺌 — apPrepGitEnv)로 돌린다(규칙 apStatusPin).
+        // 이 실행의 따로 작업 트리는 그 git 폴더가 실행 기록(work_git_dir)과 같아야 한다. 경로는 모두 실제 경로로 푼 뒤 견준다.
+        // 고정이 없거나 확인에 걸린 폴더는 git 을 돌리지 않고 모름(nil) — 합칠 것 없음은 모르면 옛 꼴(합치기 단추, 보조 버리기)
+        // 2차 최종 검토 2 N1: 모델이 작업 폴더에 둔 FIFO(.gitignore·.gitattributes·중첩 폴더의 .git/HEAD)를 git 이 열면 끝나지 않는다(막는 git 설정은 없음, 실측).
+        // 그래서 git 마다 제한 시간(apGitTimed, apLiveGitSeconds 10초, 넘으면 그 process group 을 끝냄)을 두고 넘으면 모름이다(규칙 apStatusDirty·apRevCount).
+        // 자리 확인의 색인 읽기(ls-files)도 같은 제한 시간으로 돈다. 이 읽기는 합치기·버리기를 하는 직렬 큐(queue) 밖의 따로 큐(liveQueue)에서 돌고,
+        // 결과는 같은 세대(gen)·같은 실행일 때만 받는다(readGit)
+        let gitRec = m.gitRec, runWorktree = m.runWorktree
+        var late = false                      // 제한 시간이 넘은 읽기가 있었다(N1)
+        var pinOf: [String: [String]] = [:]   // 실제 경로 → 박는 env(빈 배열이면 확인에 걸림·고정 없음)
+        let recWork = Dictionary(gitRec.compactMap { r, rec in rec.workGitDir.map { (r, apCanonical($0)) } }, uniquingKeysWith: { a, _ in a })
+        let treeRepo = Dictionary(runWorktree.map { (apCanonical($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })   // 실제 경로 → 저장소
+        func checkedPin(_ folder: String) -> [String]? {
+            let f = apCanonical(folder)
+            if pinOf[f] == nil {
+                let work = treeRepo[f].flatMap { recWork[$0] }
+                pinOf[f] = apStatusPin(real: f, check: apPrepGitCheck(f, world: APBoardPrepGit(limit: apLiveGitSeconds), records: gitRec, home: NSHomeDirectory()), workGitDir: work) ?? []
+            }
+            return pinOf[f]!.isEmpty ? nil : pinOf[f]
+        }
+        var status: [String: Int] = [:]   // 실제 경로 → 0 깨끗 · 1 변경 있음 · -1 모름(확인에 걸림·고정 없음·status 실패)
+        func dirty(_ folders: [String]) -> Bool? {
+            var any = false
+            for f in Set(folders.map(apCanonical)).sorted() where FileManager.default.fileExists(atPath: f) {
+                if status[f] == nil {
+                    status[f] = checkedPin(f).flatMap { pin in
+                        let r = apGitTimed(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], f, env: pin)
+                        if r == .timedOut { late = true }
+                        return apStatusDirty(r).map { $0 ? 1 : 0 }
+                    } ?? -1
+                }
+                if status[f] == -1 { return nil }
+                if status[f] == 1 { any = true }
+            }
+            return any
+        }
+        // 커밋 세기도 확인을 지난 저장소 뿌리의 env 로(ref·객체만 읽지만 늦은 받기·전송을 막는다). 확인에 걸리면 모름
+        func count(_ r: String, _ from: String, _ ref: String) -> Int? {
+            guard have[r]?.contains(ref) == true, let pin = checkedPin(r) else { return nil }
+            let x = apGitTimed(["rev-list", "--count", from + "..refs/heads/" + ref], r, env: pin)
+            if x == .timedOut { late = true }
+            return apRevCount(x)
+        }
+        func runTrees(_ repos: Set<String>) -> [String] { runWorktree.filter { repos.contains($0.value) }.map(\.key) }
+        var live: [String: APSourceLive] = [:]
+        if m.sources.contains("autopilot"), !m.run.work.isEmpty {
+            var c: Int? = 0
+            for r in m.repos {
+                guard let b = m.baseHeads[r], let n = count(r, b, m.run.work) else { c = nil; break }
+                c = c.map { $0 + n }
+            }
+            live["autopilot"] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(m.repos)) + m.repos.compactMap { wts[$0]?[m.run.work] }))
+        }
+        for s in m.stories where m.sources.contains("story:" + s.key) {
+            var c: Int? = 0
+            for sr in s.made {
+                guard let b = m.storyBases[s.key + "|" + sr.repo], let n = count(sr.repo, b, sr.branch) else { c = nil; break }
+                c = c.map { $0 + n }
+            }
+            // 합치지 못한 작업 가지(판정을 통과했지만 스토리 가지에 들이지 못함·실패한 작업)의 스토리 가지에 없는 커밋 — 스토리 버리기가 함께 지운다
+            for t in s.tasks where c != nil && !t.branch.isEmpty && t.merge != "merged" && have[t.repo]?.contains(t.branch) == true {
+                guard let sb = s.storyBranch(t.repo), have[t.repo]?.contains(sb) == true, let n = count(t.repo, "refs/heads/" + sb, t.branch) else { c = nil; break }
+                c = c.map { $0 + n }
+            }
+            live["story:" + s.key] = APSourceLive(commits: c, dirty: dirty(runTrees(Set(s.made.map(\.repo))) + s.pairs.compactMap { wts[$0.repo]?[$0.branch] }))
+        }
+        return (live, late)
     }
 
     nonisolated static func checkedOut(_ r: String) -> [String: String] {
@@ -8786,6 +8887,9 @@ struct APMergeSheet: View {
                     .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("ap-merge-busy")
             } else if m.reading {
                 Text("가지를 읽는 중").boardFont(APType.body).foregroundStyle(.secondary).accessibilityIdentifier("ap-merge-reading")
+            } else if m.liveReading, m.mark == .nothing {
+                // 합칠 것 없음인지 보려고 작업 폴더를 읽는 동안(따로 큐, git 마다 10초까지 — 2차 최종 검토 2 N1). 합치기·버리기는 막지 않는다
+                Text("작업 폴더를 읽는 중").boardFont(APType.body).foregroundStyle(.secondary).accessibilityIdentifier("ap-merge-live-reading")
             }
         }
         .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
@@ -9347,6 +9451,7 @@ struct APMergeSheet: View {
                 // 끝난 뒤의 커밋·작업 폴더의 변경이 있거나 아직 모르면 옛 꼴(합치기 단추와 보조 버리기)이고, 까닭이 있으면 그 까닭을 보인다
                 if m.nothingNow { nothingCard(v) }
                 else if let why = m.nothingWhy { apNote(why, APColor.limit).accessibilityIdentifier("ap-merge-nothing-why") }
+                else if m.liveLate { apNote(apLiveGitLateText, APColor.limit).accessibilityIdentifier("ap-merge-nothing-late") }
             } else if let k = m.mark, k != .waiting {
                 Label(k.label + (m.markAt.map { " · " + apDate($0) } ?? ""), systemImage: "checkmark.circle")
                     .boardFont(APType.body, weight: .semibold).foregroundStyle(APColor.ok)
