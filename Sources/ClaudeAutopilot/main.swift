@@ -1375,7 +1375,8 @@ final class RecordsDB {
         // 32개를 함께 열어 8번에 한 번). 그 걸음도 규칙 apBusyRetryDelay 대로 다시 한다
         try RecordsDB.again { try exec("PRAGMA journal_mode=WAL") }
         let v = try RecordsDB.again { Int32(try rows("PRAGMA user_version").first.flatMap { num($0[0]) } ?? 0) }
-        if v > RecordsDB.version { throw DBError(description: "저장소 판(\(v))이 이 엔진이 아는 판(\(RecordsDB.version))보다 새롭습니다. 보드를 업데이트하세요") }
+        // 판이 새로운 저장소는 규칙의 APRecordsNewer 로 던진다(글은 같음) — 다시 뜬 엔진의 자리 다시 잡기가 따로 가른다(2차 최종 검토 3 K1)
+        if v > RecordsDB.version { throw APRecordsNewer(found: v, known: RecordsDB.version) }
         if v < RecordsDB.version {
             try transaction {
                 // 다른 엔진이 먼저 만들었거나 올렸을 수 있다 — 잠금을 잡은 뒤 다시 보고, 남은 판만 차례로(규칙 apRecordsSteps: 판 1 표, 판 2 판정 놓침 표)

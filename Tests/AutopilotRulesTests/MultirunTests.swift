@@ -310,6 +310,10 @@ private let aliveRows: [AliveRow] = [
                                                          readOnly: FakeClaimBook(), probe: FakeProbe(views: [:]), clock: c) {
             #expect(w.contains("다시 잡지 못했습니다") && w.contains("database is locked") && clear)
         } else { Issue.record("표를 못 쓰는데 지나갔다") }
+        // 판이 새로운 저장소 오류의 글은 전에 쓰던 글 그대로(출발·옮겨 담기 등 다른 길은 이 글을 그대로 보인다, 2차 최종 검토 3 K1)
+        #expect("\(APRecordsNewer(found: 6, known: 5))" == "저장소 판(6)이 이 엔진이 아는 판(5)보다 새롭습니다. 보드를 업데이트하세요")
+        #expect(apClaimPaths(run: "a", runDir: "/r/runs/a", label: "l", pid: nil, paths: ["/w/zz-toy-a"], home: home, book: NewerBook(), probe: FakeProbe(views: [:]), clock: c)
+                == .failed("저장소 판(6)이 이 엔진이 아는 판(5)보다 새롭습니다. 보드를 업데이트하세요"))
     }
 
     // 2차 최종 검토 2 N2: 다시 뜬 엔진이 자리 표를 쓰지 못할 때(판이 새로운 저장소 등) 끝없이 물러나지 않고, 남은 중단은 먼저 받아 끝낸다
@@ -321,9 +325,16 @@ private let aliveRows: [AliveRow] = [
         switch (got, r.want) {
         case (.held, "held"): break
         case (.standDown(let w), "standDown"): #expect(w.contains("다른 자율주행이 돌고 있어(b, /w/zz-toy-a)") && w.contains("엔진을 내렸습니다"))
-        case (.hold(let w, let clear), "hold"), (.hold(let w, let clear), "hold?"):
-            #expect(clear == (r.want == "hold"))
-            #expect(w.contains("일시정지") && w.contains("재개하면 자리를 다시 잡고 잇습니다") && w.contains("중단"))
+        case (.hold(let w, let clear), let want) where want.hasPrefix("hold") || want.hasPrefix("pinned"):
+            #expect(clear == !want.hasSuffix("?"))
+            #expect(w.contains("일시정지") && w.contains("중단"))
+            if want.hasPrefix("pinned") {
+                // 2차 최종 검토 3 K1: 판이 새로운 저장소는 재개로 다시 잡지 못한다 — 중단 뒤 이어 가기로 새로 출발
+                #expect(w.contains("이 실행의 엔진은 출발 때 판이라 지금 기록 저장소를 쓸 수 없습니다") && w.contains("중단한 뒤 결과 리뷰에서 합치거나 버리고, 이어 가기로 새로 출발합니다"))
+                #expect(!w.contains("재개하면 자리를 다시 잡고"))
+            } else {
+                #expect(w.contains("재개하면 자리를 다시 잡고 잇습니다") && !w.contains("보드를 업데이트"))
+            }
             if !clear { #expect(w.contains("겹치는지 모릅니다") && w.contains("건드리지 않고 끝냅니다")) }
         default: Issue.record("\(r.note): \(got)")
         }
@@ -334,7 +345,7 @@ private let aliveRows: [AliveRow] = [
         switch apReviveStep(got, stopAsked: false) {
         case .go: #expect(r.want == "held")
         case .standDown: #expect(r.want == "standDown")
-        case .hold: #expect(r.want.hasPrefix("hold"))
+        case .hold: #expect(r.want.hasPrefix("hold") || r.want.hasPrefix("pinned"))
         case .stop: Issue.record("중단 요청이 없는데 끝냄")
         }
     }
@@ -414,29 +425,38 @@ extension APReclaim {
         }
     }
 }
-// 엔진 RecordsDB 가 판이 더 새로운 저장소를 열 때 던지는 글(다시 하기 없이)
-private let newerDB = "저장소 판(6)이 이 엔진이 아는 판(5)보다 새롭습니다. 보드를 업데이트하세요"
+// 엔진 RecordsDB 가 판이 더 새로운 저장소를 열 때 던지는 오류(다시 하기 없이, 2차 최종 검토 3 K1 부터 규칙의 APRecordsNewer)
+private struct NewerBook: APClaimBook {
+    func update(_ body: ([APClaim]) -> (put: [APClaim], drop: [String])) throws { throw APRecordsNewer(found: 6, known: 5) }
+}
 
 struct ReclaimRow: Row {
     let note: String
     let book: @Sendable () -> APClaimBook
     let readOnly: @Sendable () -> APClaimBook
-    let want: String               // held · standDown · hold(겹침 없음을 봄) · hold?(겹치는지 모름)
+    let want: String               // held · standDown · hold(겹침 없음을 봄) · hold?(겹치는지 모름) · pinned·pinned?(판이 새로운 저장소, 같은 뜻)
     var has: [String: Bool] = [:]  // 까닭 글에 들었나(낱말 → 기대)
 }
 let reclaimRows: [ReclaimRow] = [
-    .init(note: "판이 새로운 저장소(.failed): 앱이 저장소 판을 올려 고정 사본 엔진이 쓰지 못함, 읽기만 한 자리 표에는 겹침 없음 → 일시정지(엔진은 산 채)",
-          book: { BrokenBook(newerDB) }, readOnly: { FakeClaimBook([claim("a", "/w/zz-toy-a")]) }, want: "hold",
-          has: ["보드를 업데이트": true, "엔진을 내렸습니다": false]),
-    .init(note: "읽기만 하는 확인에서 겹침 없음(남은 자리만 있음) → 잇지 않고 일시정지, 재개하면 다시 잡음",
+    .init(note: "판이 새로운 저장소: 앱이 저장소 판을 올려 고정 사본 엔진이 쓰지 못함, 읽기만 한 자리 표에는 겹침 없음 → 일시정지(엔진은 산 채). "
+                + "3차 K1: 보드를 업데이트해도 이 엔진은 그대로라 재개하라고 하지 않고 중단 뒤 이어 가기로 새로 출발을 알림",
+          book: { NewerBook() }, readOnly: { FakeClaimBook([claim("a", "/w/zz-toy-a")]) }, want: "pinned",
+          has: ["(저장소 판 6, 이 엔진은 판 5까지)": true, "보드를 업데이트해도": true, "보드를 업데이트하세요": false, "엔진을 내렸습니다": false]),
+    .init(note: "3차 K1: 판이 새로운 저장소이고 자리 표를 읽지도 못함 → 겹치는지 모름, 일시정지(중단은 작업 트리를 건드리지 않음), 재개하라고 하지 않음",
+          book: { NewerBook() }, readOnly: { BrokenBook("no such table: path_claims") }, want: "pinned?",
+          has: ["no such table: path_claims": true, "보드를 업데이트하세요": false]),
+    .init(note: "읽기만 하는 확인에서 겹침 없음(남은 자리만 있음) → 잇지 않고 일시정지, 잠시 뒤 재개하면 다시 잡음(3차 K1: 보드 업데이트는 말하지 않음)",
           book: { BrokenBook("database is locked") }, readOnly: { FakeClaimBook([claim("dead", "/w/zz-toy-a")]) }, want: "hold",
-          has: ["database is locked": true]),
-    .init(note: "읽기만 하는 확인에서 겹침 있음(다른 살아 있는 실행) → 물러남(G1 그대로)",
-          book: { BrokenBook(newerDB) }, readOnly: { FakeClaimBook([claim("b", "/w/zz-toy-a")]) }, want: "standDown",
-          has: ["읽기만 해 봄": true, "끝내려면 중단": true]),
-    .init(note: "읽기만 하는 확인도 못 함(저장소가 깨짐·권한) → 겹치는지 모름, 일시정지(중단은 작업 트리를 건드리지 않음)",
+          has: ["database is locked": true, "잠겼으면 잠시 뒤": true, "출발 때 판": false]),
+    .init(note: "판이 새로운 저장소에서 읽기만 하는 확인에 겹침 있음(다른 살아 있는 실행) → 물러남(G1 그대로), 3차 K1: 끝낼 길은 중단 뒤 새로 출발",
+          book: { NewerBook() }, readOnly: { FakeClaimBook([claim("b", "/w/zz-toy-a")]) }, want: "standDown",
+          has: ["읽기만 해 본 자리 표에서": true, "출발 때 판이라": true, "중단한 뒤 결과 리뷰에서 합치거나 버리고": true, "엔진 다시 띄우기": false]),
+    .init(note: "쓰지 못한 까닭이 판이 아니고(잠김) 읽기만 하는 확인에 겹침 있음 → 물러남, 그 실행이 끝난 뒤 다시 띄워 재개",
+          book: { BrokenBook("database is locked") }, readOnly: { FakeClaimBook([claim("b", "/w/zz-toy-a")]) }, want: "standDown",
+          has: ["읽기만 해 봄": true, "끝내려면 중단": true, "엔진 다시 띄우기": true, "출발 때 판": false]),
+    .init(note: "읽기만 하는 확인도 못 함(저장소가 깨짐·권한) → 겹치는지 모름, 일시정지(중단은 작업 트리를 건드리지 않음), 고친 뒤 재개",
           book: { BrokenBook("file is not a database") }, readOnly: { BrokenBook("unable to open database file") }, want: "hold?",
-          has: ["unable to open database file": true]),
+          has: ["unable to open database file": true, "깨졌거나 권한이 없으면 고친 뒤": true]),
     .init(note: "저장소를 고친 뒤(재개·다시 띄우기) 다시 잡으면 잇는다",
           book: { FakeClaimBook([claim("a", "/w/zz-toy-a")]) }, readOnly: { BrokenBook("x") }, want: "held"),
     .init(note: "쓰기는 되고 다른 살아 있는 실행이 쥠 → 물러남(읽기만 하는 표는 보지 않음)",
