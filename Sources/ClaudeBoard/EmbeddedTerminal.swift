@@ -237,24 +237,43 @@ func terminalFontConfiguration() -> TerminalConfiguration {
     return TerminalConfiguration().fontSize(Float(size))
 }
 
-// 이 앱의 기록 파일 자리(BoardRules boardLogPlace, AppleScript 오류 기록과 같은 자리). 시험 빌드는 설치판 기록에 줄을 더하지 않게
+// 이 앱의 기록 파일 자리(BoardRules boardLogPlace). 시험 빌드는 설치판 기록에 줄을 더하지 않게
 // ~/Library/Application Support/Claude Board Dev/board.log 에 쓴다(다듬기 ⑬-1). 맨 위 코드의 전역 값보다 먼저 불릴 수 있어 계산 값으로 둔다
 var boardLogAt: BoardLogPlace { boardLogPlace(bundleID: Bundle.main.bundleIdentifier, home: NSHomeDirectory()) }
-// 시험 빌드 자리는 폴더·파일이 없으면 만든다. 설치판은 아무것도 하지 않는다(파일이 없을 때 두 곳의 동작이 전과 같게)
-func boardLogPrepare(_ at: BoardLogPlace) {
-    guard at.dev, !FileManager.default.fileExists(atPath: at.path) else { return }
-    try? FileManager.default.createDirectory(atPath: (at.path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-    FileManager.default.createFile(atPath: at.path, contents: nil)
-}
+// 여러 스레드(메인·AppleScript 를 돌리는 큐)가 쓰므로 돌려 쓰기와 덧붙이기를 한 번에 하나만
+private let boardLogLock = NSLock()
 
-// ~/.claude/notifier/board.log 에 한 줄 남긴다 — 보드는 그대로 동작해야 하는 문제(단축키 등록 실패 등)를 적는다.
-// 설치판은 파일이 없으면 쓰지 않는다(시험 빌드는 위 boardLogPrepare 가 만든다)
+// 보드 기록 파일에 한 줄 남긴다 — 보드는 그대로 동작해야 하는 문제(단축키 등록 실패·AppleScript 오류 등)를 적는다.
+// 할 일은 BoardRules boardLogStep(없으면 만들기, 1 MB 를 넘으려 하면 board.log.1 하나로 돌려 쓰기), 줄 꼴은 boardLogLine(지역 시각 + 시간대).
+// 파일은 0600 으로 만들고(예전 판이 0644 로 만든 파일도 0600 으로 좁힌다), 그 자리가 바로 가기·폴더·하드 링크면 쓰지 않는다(boardLogWritable)
 func boardLog(_ message: String) {
-    let at = boardLogAt
-    boardLogPrepare(at)
-    if let h = FileHandle(forWritingAtPath: at.path) {
-        h.seekToEndOfFile(); h.write("\(Date()) \(message)\n".data(using: .utf8)!); h.closeFile()
+    let path = boardLogAt.path
+    let line = Data(boardLogLine(message, at: Date(), timeZone: .current).utf8)
+    func file(_ st: stat) -> BoardLogFile {
+        BoardLogFile(size: Int(st.st_size), regular: st.st_mode & S_IFMT == S_IFREG, links: Int(st.st_nlink))
     }
+    boardLogLock.lock(); defer { boardLogLock.unlock() }
+    var st = stat()
+    switch boardLogStep(file: lstat(path, &st) == 0 ? file(st) : nil, adding: line.count) {
+    case .skip:
+        return
+    case .create:
+        // 새로 만드는 폴더만 0700(이미 있는 ~/.claude/notifier 등의 권한은 바꾸지 않는다)
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+    case .rotate:
+        // 앞 파일 자리에 옮기지 못하면(그 자리가 폴더 등) 이 줄은 버린다 — 상한을 넘은 파일에 계속 덧붙이지 않게
+        guard rename(path, boardLogRotated(path)) == 0 else { return }
+    case .append:
+        break
+    }
+    let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    // 연 뒤 다시 본다(lstat 과 open 사이에 바뀌었을 수 있다) — 일반 파일이 아니거나 하드 링크면 쓰지 않는다
+    guard fstat(fd, &st) == 0, boardLogWritable(file(st)) else { return }
+    if st.st_mode & 0o077 != 0 { fchmod(fd, 0o600) }
+    _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
 }
 
 // theme 값: "이름" 또는 "light:이름,dark:이름" → 엔진 목록의 라이트·다크 테마(한쪽만 있으면 둘 다 그것). 목록에 없는 이름이면 nil
@@ -588,10 +607,10 @@ final class SplitNode {
     // 세션 id → 그 세션이 도는 보드 탭(tty 로 짝지은 세션, 탭 안에서 시작된 claude -p) — 세션 목록을 다시 읽을 때마다 고친다
     @Published private(set) var paired: [String: UUID] = [:]
     @Published private(set) var tabOwnedHeadless: Set<String> = []
-    // 탭 claude 가 넘긴 대화를 이어 받은 백그라운드 작업의 세션 id → 그 화면(BoardSurface.parked), 넘긴 쪽(탭 claude)의 세션 id.
+    // 탭 claude 가 넘긴 대화를 이어 받은 백그라운드 작업의 세션 id → 그 화면(BoardSurface.parked), 넘긴 쪽(탭 claude)의 세션 id → 이어 받은 작업의 세션 id.
     // paired 에 넣지 않는다 — place 를 쓰는 동작(일시중지·중단·키 넣기·종료 확인)은 그 작업을 지금처럼 백그라운드 세션으로 다룬다
     @Published private(set) var parkedTabs: [String: UUID] = [:]
-    private(set) var parkedFrom: Set<String> = []
+    private(set) var parkedFrom: [String: String] = [:]
     // 다른 터미널 세션의 앱 이름(칩) — 세션마다 한 번 조상 프로세스로 찾는다(AppleScript 없이)
     @Published private(set) var appNames: [String: String] = [:]
     private var modes: [Int32: String] = [:]   // 백그라운드 세션 pid → 실행 방식(-p, --bg …)
@@ -1194,17 +1213,21 @@ final class SplitNode {
 
     // 세션 목록을 다시 읽을 때마다 탭의 화면들과 짝짓는다 — 규칙(tty·headless 조상·셸만 남은 화면·넘긴 작업 따라가기·경로 상태 점)은
     // BoardRules 의 pairTabs(TabPairing.swift). 여기서는 화면의 지금 값을 떠서 넘기고 결과를 화면·@Published 에 쓴다(바뀐 것만)
-    func pair(_ sessions: [Session]) {
+    // handedTo 는 대화를 넘긴 세션 → 이어 받은 세션(scanSessions). 화면 세션(탭 줄의 지금 하는 일)도 카드처럼 이어 받은 세션의 제목을 물려받는다(inheritTopics)
+    func pair(_ sessions: [Session], handedTo: [String: String] = [:]) {
         let all = surfaces
         let r = pairTabs(sessions, screens: tabs.flatMap { t in t.surfaces.map { $0.screen(in: t.workspace) } },
                          probe: tabProbe, processes: SystemProcessControl(), live: ClaudeNames.shared)
+        var titled: [String: Session] = [:]
+        for s in inheritTopics(sessions, handedTo: handedTo, parkedFrom: r.parkedFrom) where titled[s.id] == nil { titled[s.id] = s }
         for (t, p) in zip(all, r.screens) {
+            let session = p.session.map { titled[$0.id] ?? $0 }, parked = p.parked.map { titled[$0.id] ?? $0 }
             if t.sessionId != p.sessionId { t.sessionId = p.sessionId }
             if t.command != p.command { t.command = p.command }
             if t.mdRenderOff != p.mdRenderOff { t.mdRenderOff = p.mdRenderOff }
-            if t.session != p.session { t.session = p.session }
+            if t.session != session { t.session = session }
             rememberMdRenderOff(p.mdRenderOffSession)   // 끈 화면에서 세션 id 가 바뀌어도(/clear 등) 끈 채로 이어 열게
-            if t.parked != p.parked { t.parked = p.parked }
+            if t.parked != parked { t.parked = parked }
         }
         if r.paired != paired { paired = r.paired }
         if r.ownedHeadless != tabOwnedHeadless { tabOwnedHeadless = r.ownedHeadless }

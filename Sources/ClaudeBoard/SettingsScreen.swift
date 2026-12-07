@@ -1274,15 +1274,9 @@ struct SystemTerminalApps: TerminalApps {
     func run(_ script: String) -> String? {
         var err: NSDictionary?
         let r = NSAppleScript(source: script)?.executeAndReturnError(&err)
-        // 권한 거부 같은 AppleScript 오류는 board.log 에 남긴다 — 보드 화면에는 드러나지 않기 때문
+        // 권한 거부 같은 AppleScript 오류는 board.log 에 남긴다 — 보드 화면에는 드러나지 않기 때문(오류 번호와 글만, 스크립트 글은 남기지 않는다)
         if let err {
-            let line = "\(Date()) \(err[NSAppleScript.errorNumber] ?? "") \(err[NSAppleScript.errorMessage] ?? "")\n"
-            // boardLog 와 같은 자리(BoardRules boardLogPlace, 시험 빌드는 따로). 이쪽은 파일이 없으면 만든다
-            let at = boardLogAt
-            boardLogPrepare(at)
-            let log = at.path
-            if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
-            else { FileManager.default.createFile(atPath: log, contents: Data(line.utf8)) }
+            boardLog("\(err[NSAppleScript.errorNumber] ?? "") \(err[NSAppleScript.errorMessage] ?? "")")
         }
         return r?.stringValue
     }
@@ -1334,9 +1328,13 @@ struct HubTabs: BoardTabs {
 
     func reveal(_ id: UUID) { MainActor.assumeIsolated { TerminalHub.shared.reveal(id) } }
 
-    func promptScreen(session: String, dir: String) -> UUID? {
-        MainActor.assumeIsolated { TerminalHub.shared.surfaces.first { $0.sessionId == session && $0.atPrompt && $0.cwd == dir }?.id }
+    // 화면 경로는 바깥 열기(openTabScreens)처럼 realDir 로 푼다 — 셸이 알린 경로는 링크 그대로라 세션의 프로젝트 경로(실제 경로)와 글자가 다를 수 있다
+    func promptScreens() -> [PromptScreen] {
+        MainActor.assumeIsolated {
+            TerminalHub.shared.surfaces.map { PromptScreen(id: $0.id, sessionId: $0.sessionId, atPrompt: $0.atPrompt, cwd: realDir($0.cwd)) }
+        }
     }
+    func realPath(_ path: String) -> String { realDir(path) }
 
     func run(_ command: String, in screen: UUID, session: String, mdRenderOff: Bool) {
         MainActor.assumeIsolated {

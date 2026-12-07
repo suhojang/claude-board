@@ -339,7 +339,7 @@ private func run(_ c: PairingCase) -> String {
         out.append("paired: " + dict(r.paired))
         out.append("owned: " + r.ownedHeadless.sorted().joined(separator: " "))
         out.append("parkedTabs: " + dict(r.parkedTabs))
-        out.append("parkedFrom: " + r.parkedFrom.sorted().joined(separator: " "))
+        out.append("parkedFrom: " + r.parkedFrom.sorted { $0.key < $1.key }.map { "\($0.key)→\($0.value)" }.joined(separator: " "))
         out.append("states: " + r.workspaceStates.sorted { $0.key < $1.key }.map { "\($0.key)→\($0.value)" }.joined(separator: " "))
         for p in r.screens {
             out.append("화면 \(name(p.id)): sid=\(p.sessionId ?? "nil") cmd=\(p.command ?? "nil") off=\(p.mdRenderOff) session=\(p.session?.id ?? "nil") parked=\(p.parked?.id ?? "nil")")
@@ -733,7 +733,7 @@ private let expected: [String: String] = [
     paired: abcd1234-self→A1 s2→A2 s4→A4
     owned:
     parkedTabs: abcd1234-job1→A1
-    parkedFrom: abcd1234-self
+    parkedFrom: abcd1234-self→abcd1234-job1
     states: /w/a→working
     화면 A1: sid=abcd1234-self cmd=claude off=false session=abcd1234-self parked=abcd1234-job1
     화면 A2: sid=s2 cmd=claude off=false session=s2 parked=nil

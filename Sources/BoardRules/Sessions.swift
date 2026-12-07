@@ -153,14 +153,50 @@ public func elapsed(_ from: Date, _ now: Date) -> String {
 
 // MARK: - 카드 묶음 (Store.reload 끝부분)
 
-// 카드에 보일 세션 — 대화를 백그라운드로 넘긴 세션(handedTo: 넘긴 세션 id → 이어 받은 세션 id)은 이어 받은 세션이 목록에 있을 때만 빼고
-// (그 세션 파일이 없으면 지금처럼 보인다), 보드 탭이 이어 받은 작업을 따라가는 동안의 탭 claude 세션(parkedFrom)도 뺀다.
-// 탭 짝짓기는 이 목록이 아니라 모든 세션을 본다
-public func visibleSessions(_ sessions: [Session], handedTo: [String: String], parkedFrom: Set<String>) -> [Session] {
+// 이어 받은 세션의 제목 물려받기 — 대화를 넘긴 짝(handedTo: 넘긴 세션 id → 이어 받은 세션 id, parkedFrom: 보드 탭 claude → 그 탭이 따라가는 작업)에서
+// 이어 받은 세션(/bg 로 포크된 새 세션 id)에는 요청 hook 이 오지 않아 제목(topic)이 비므로, 비어 있으면 넘긴 세션의 제목을 물려받는다
+// (넘긴 세션도 비었으면 그 앞으로 거슬러 간다. 자기 제목이 생기면 그것, 넘긴 세션 파일이 없으면 물려받지 않는다).
+// 목록·차례와 제목 밖의 값은 그대로. 카드(visibleSessions)와 보드 탭 줄의 지금 하는 일(앱 TerminalHub.pair 가 화면 세션에)이 함께 쓴다
+public func inheritTopics(_ sessions: [Session], handedTo: [String: String], parkedFrom: [String: String]) -> [Session] {
+    guard !handedTo.isEmpty || !parkedFrom.isEmpty else { return sessions }
+    var byId: [String: Session] = [:]
+    for s in sessions where byId[s.id] == nil { byId[s.id] = s }
+    // 이어 받은 세션 id → 넘긴 세션 id(목록 차례로 처음 것)
+    var source: [String: String] = [:]
+    for s in sessions {
+        for to in [handedTo[s.id], parkedFrom[s.id]].compactMap({ $0 }) where to != s.id && source[to] == nil { source[to] = s.id }
+    }
+    func inheritedTopic(_ id: String) -> String? {
+        var seen: Set<String> = [id], at = id
+        while let from = source[at], seen.insert(from).inserted, let s = byId[from] {
+            if !s.topic.isEmpty { return s.topic }
+            at = from
+        }
+        return nil
+    }
+    return sessions.map { s in
+        guard s.topic.isEmpty, let topic = inheritedTopic(s.id) else { return s }
+        return s.with(topic: topic)
+    }
+}
+
+// 카드에 보일 세션 — 대화를 백그라운드로 넘긴 세션(handedTo)은 이어 받은 세션이 목록에 있을 때만 빼고
+// (그 세션 파일이 없으면 지금처럼 보인다), 보드 탭이 이어 받은 작업을 따라가는 동안의 탭 claude 세션(parkedFrom: 넘긴 쪽 → 이어 받은 쪽)도 뺀다.
+// 남은 세션의 제목은 inheritTopics 로 물려받는다. 탭 짝짓기는 이 목록이 아니라 모든 세션을 본다
+public func visibleSessions(_ sessions: [Session], handedTo: [String: String], parkedFrom: [String: String]) -> [Session] {
     guard !handedTo.isEmpty || !parkedFrom.isEmpty else { return sessions }
     let ids = Set(sessions.map(\.id))
-    return sessions.filter { s in
-        !parkedFrom.contains(s.id) && (handedTo[s.id].map { !ids.contains($0) } ?? true)
+    return inheritTopics(sessions, handedTo: handedTo, parkedFrom: parkedFrom).filter { s in
+        parkedFrom[s.id] == nil && (handedTo[s.id].map { !ids.contains($0) } ?? true)
+    }
+}
+
+extension Session {
+    // 제목만 바꾼 사본(나머지 값 그대로)
+    func with(topic: String) -> Session {
+        Session(id: id, cwd: cwd, projectDir: projectDir, state: state, since: since, updated: updated, headless: headless,
+                tty: tty, topic: topic, message: message, resumeCmd: resumeCmd, file: file, ctx: ctx, brain: brain,
+                pid: pid, subagents: subagents, shells: shells, paused: paused, muted: muted, limitAt: limitAt, name: name)
     }
 }
 
