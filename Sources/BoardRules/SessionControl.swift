@@ -76,6 +76,24 @@ public func exitWait(pid: Int32, timeout: Double, processes: ProcessControl) -> 
 /// 대기 세션에 Esc 와 표지를 남기면 멈춘 것이 없는데 일시중지 카드가 되고, 재개가 이어서 진행 요청을 넣어 지난 작업을 다시 시작하게 한다
 public func isPausable(_ s: Session) -> Bool { !["idle", "paused", "ended"].contains(s.state) }
 
+/// 끝난 세션 이어 열기가 볼 보드 탭 화면 값 — 앱이 화면마다 떠 넘긴다(BoardTabs.promptScreens)
+public struct PromptScreen: Equatable, Sendable {
+    public let id: UUID
+    public let sessionId: String?   // 이 화면의 세션 id(끝난 뒤에도 남는다)
+    public let atPrompt: Bool       // 셸 프롬프트로 남았다(claude 도 다른 프로그램도 돌지 않음)
+    public let cwd: String          // 화면 셸의 경로를 앱이 바로 가기를 풀어 넘긴 것(BoardTabs.realPath 와 같은 풀이)
+    public init(id: UUID, sessionId: String?, atPrompt: Bool, cwd: String) {
+        self.id = id; self.sessionId = sessionId; self.atPrompt = atPrompt; self.cwd = cwd
+    }
+}
+
+/// 끝난 세션을 이어 열 화면 — 그 세션이 마지막으로 돌던 화면이 셸 프롬프트로 남았고 그 경로가 세션의 프로젝트 경로와 같으면 그 화면(앞 것).
+/// 경로는 둘 다 바로 가기를 푼 꼴(dir 도 realPath 를 거친 것)로 견준다. 화면 경로는 셸이 알린 논리 경로(OSC 7 의 $PWD, 링크 그대로)이고
+/// 세션의 프로젝트 경로는 hook 의 CLAUDE_PROJECT_DIR(바로 가기를 푼 실제 경로)라 글자로 견주면 링크가 낀 폴더에서는 늘 새 탭이 열렸다
+public func reopenScreen(session: String, dir: String, screens: [PromptScreen]) -> UUID? {
+    screens.first { $0.sessionId == session && $0.atPrompt && $0.cwd == dir }?.id
+}
+
 /// 세션 조작 유스케이스 — 앱의 @MainActor 함수가 메인에서 부른다(포트의 done 도 메인에서 온다)
 public struct SessionControl: Sendable {
     private let terminals: SessionTerminals
@@ -150,7 +168,7 @@ public struct SessionControl: Sendable {
             command = carryOnCommand(command)
             marks.clearPaused(s.id)
         }
-        if let screen = tabs.promptScreen(session: s.id, dir: s.projectDir) {
+        if let screen = reopenScreen(session: s.id, dir: tabs.realPath(s.projectDir), screens: tabs.promptScreens()) {
             tabs.run(command, in: screen, session: s.id, mdRenderOff: off)
             tabs.reveal(screen)
         } else {

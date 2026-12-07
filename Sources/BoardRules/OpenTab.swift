@@ -290,7 +290,7 @@ public enum OpenTabPlan: Equatable, Sendable {
 }
 
 /// 같은 세션 id(먼저)나 같은 이름(대소문자 무시)의 보드 탭 화면이 있으면 그 화면으로(claude 가 돌면 앞으로만, 셸만 남았고 같은 폴더면 그 화면에 띄움 —
-/// 보드의 끝난 세션 이어 열기(promptScreen)처럼. 다른 폴더의 셸이면 새 탭).
+/// 보드의 끝난 세션 이어 열기(reopenScreen)처럼. 다른 폴더의 셸이면 새 탭).
 /// 없는데 같은 세션·이름의 claude 가 살아 있으면 그 claude 가 든 보드 탭 화면을 앞으로, 보드 탭 밖이면 거절
 public func planOpenTab(sessionId: String?, name: String?, cwd: String, screens: [OpenTabScreen], live: [LiveClaude]) -> OpenTabPlan {
     let key = name?.lowercased()

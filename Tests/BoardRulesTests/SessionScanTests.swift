@@ -638,6 +638,6 @@ func runGroupRows(records: [(file: String, record: [String: Any])], pinned: [Str
     let w = World()
     for r in records { addTableRecord(w, file: r.file, record: r.record, transcript: true) }
     let scan = w.scan()
-    let groups = sortGroups(groupSessions(visibleSessions(scan.sessions, handedTo: scan.handedTo, parkedFrom: [])), pinned: pinned)
+    let groups = sortGroups(groupSessions(visibleSessions(scan.sessions, handedTo: scan.handedTo, parkedFrom: [:])), pinned: pinned)
     return groups.map { ($0.id, $0.sessions.map(\.id)) }
 }
