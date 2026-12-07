@@ -49,6 +49,38 @@ private let guardRows: [GuardRow] = [
         if let w = why { #expect(w.hasPrefix("보안: 하네스가 출발 때와 달라(") && !w.contains("—")) }
     }
 
+    @Test("끝 이름이 같은 두 폴더도 따로 견준다(한쪽 바뀜이 가려지지 않게)")
+    func 폴더겹침() {
+        let base = [m("CLAUDE.md", "aa/10", "/w/x/app"), m("CLAUDE.md", "aa/10", "/w/y/app")]
+        let now = [m("CLAUDE.md", "aa/10", "/w/x/app"), m("CLAUDE.md", "zz/11", "/w/y/app")]
+        #expect(apHarnessDrift(base: base, now: now) == [APHarnessDrift(path: "app/CLAUDE.md", change: "changed")])
+        // 차례가 바뀌어도(뒤 폴더가 앞 값을 덮던 꼴) 그대로 잡는다
+        #expect(apHarnessDrift(base: base.reversed(), now: now.reversed()).count == 1)
+        #expect(apHarnessGuard(base: base, folders: ["/w/x/app", "/w/y/app"], files: FakeHarnessFiles(now: now)) != nil)
+    }
+
+    @Test("돌려받을 때의 새 기준: 이어받은 동안 바뀐 것만 받아들이고 그 앞의 바뀜은 그대로 둔다")
+    func 새기준() {
+        let key = { (x: APHarnessMark) in x.path }
+        let base = [m(".claude/settings.json", "s0/1"), m("CLAUDE.md", "c0/1"), m(".claude/hooks/a.sh", "h0/1")]
+        // 이어받을 때: settings.json 은 이미 바뀌어 있었고(그 앞 바뀜), CLAUDE.md·hooks/a.sh 는 기준과 같았다
+        let mark = [".claude/settings.json": "s1/1", "CLAUDE.md": "c0/1", ".claude/hooks/a.sh": "h0/1"]
+        // 돌려줄 때: 사람이 CLAUDE.md 를 고치고 hooks/a.sh 를 지우고 rules/r.md 를 새로 만들었다
+        let now = [m(".claude/settings.json", "s1/1"), m("CLAUDE.md", "c2/1"), m(".claude/rules/r.md", "r2/1")]
+        let rebased = apHarnessRebase(base: base, mark: mark, now: now, markKey: key)
+        #expect(Set(rebased.map { "\($0.path)=\($0.mark)" }) == ["CLAUDE.md=c2/1", ".claude/rules/r.md=r2/1", ".claude/settings.json=s0/1"])
+        // 그래서 다음 모델 세션 앞에서 이어받기 전 바뀜(settings.json)만 다시 걸린다
+        #expect(apHarnessDrift(base: rebased, now: now) == [APHarnessDrift(path: ".claude/settings.json", change: "changed")])
+        // 이어받기 전에 새로 생긴 파일도 받아들이지 않는다
+        let r2 = apHarnessRebase(base: [m("CLAUDE.md", "c0/1")], mark: ["CLAUDE.md": "c0/1", ".claude/settings.local.json": "l1/1"],
+                                 now: [m("CLAUDE.md", "c0/1"), m(".claude/settings.local.json", "l1/1")], markKey: key)
+        #expect(r2 == [m("CLAUDE.md", "c0/1")])
+        // 열쇠가 겹쳐 엉뚱한 값과 견주게 되면 기준을 그대로 둔다(닫힌 쪽)
+        let r3 = apHarnessRebase(base: [m("CLAUDE.md", "c0/1", "/w/x/app")], mark: ["app/CLAUDE.md": "other/9"],
+                                 now: [m("CLAUDE.md", "c5/1", "/w/x/app")], markKey: { ($0.folder as NSString).lastPathComponent + "/" + $0.path })
+        #expect(r3 == [m("CLAUDE.md", "c0/1", "/w/x/app")])
+    }
+
     @Test("까닭 글은 세 곳까지와 나머지 수")
     func 글() {
         let base = (1...5).map { m(".claude/rules/r\($0).md", "a/1") }

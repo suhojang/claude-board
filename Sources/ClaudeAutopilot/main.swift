@@ -2514,9 +2514,14 @@ final class Engine {
         run["takeover_last"] = t
         saveRun()
         event("board", apTakeoverEventText(d, unit: n))
-        // 사람이 돌려주기에서 받아들인 지금 하네스를 하네스 다시 재기의 새 기준으로(3.4.1)
-        if let m = readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] {
-            writePrivate(enginePrivate + "/harness/guard.json", Data(jsonText(["files": scanHarness(folders).files, "at": r3(now())], pretty: true).utf8))
+        // 하네스 다시 재기의 새 기준(3.4.1, 규칙 apHarnessRebase): 이어받은 동안 바뀌어 돌려주기 카드로 사람이 받아들인 것만 지금 지문으로 바꾸고,
+        // 이어받기 전에 이미 기준과 달랐던 것은 기준을 그대로 두어 다음 모델 세션 앞에서 다시 일시정지한다. 열쇠는 이어받기 표지(takeoverWorld)와 같은 꼴
+        if let m = readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any], let folders = m["folders"] as? [String], let base = harnessGuardBase() {
+            let many = (((run["harness"] as? [String: Any])?["folders"] as? [String]) ?? folders).count > 1
+            let rebased = apHarnessRebase(base: base, mark: mark.harness, now: EngineHarnessFiles().scan(folders),
+                                          markKey: { many ? ($0.folder as NSString).lastPathComponent + "/" + $0.path : $0.path })
+            writePrivate(enginePrivate + "/harness/guard.json",
+                         Data(jsonText(["files": rebased.map { ["folder": $0.folder, "path": $0.path, "mark": $0.mark] }, "at": r3(now())], pretty: true).utf8))
         }
         event("board", "자율주행에 돌려받았습니다. 같은 세션으로 단위 \(n) 을 이어 갑니다(판정은 모델 차례 뒤에).")
         setState("running", "단위 \(n)/\(total) 하는 중: \(title(n))")
@@ -3214,10 +3219,14 @@ final class Engine {
     }
     // 하네스 기준: 돌려받을 때 남긴 guard.json(사람이 받아들인 하네스), 없으면 출발 때 manifest.json. 둘 다 엔진 전용 폴더(모델·판정은 읽지도 쓰지도 못함)
     func harnessGuardWhy() -> String? {
+        guard let m = readJSON(enginePrivate + "/harness/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
+        return apHarnessGuard(base: harnessGuardBase(), folders: folders, files: EngineHarnessFiles())
+    }
+    // 기준 지문: guard.json(돌려받을 때 쓴 것, 줄마다 mark) 또는 manifest.json(출발 때, 줄마다 sha256·size)
+    func harnessGuardBase() -> [APHarnessMark]? {
         let hd = enginePrivate + "/harness"
-        guard let m = readJSON(hd + "/manifest.json") as? [String: Any], let folders = m["folders"] as? [String] else { return nil }
-        let src = readJSON(hd + "/guard.json") as? [String: Any] ?? m
-        return apHarnessGuard(base: (src["files"] as? [[String: Any]])?.map(harnessMark), folders: folders, files: EngineHarnessFiles())
+        guard let src = (readJSON(hd + "/guard.json") ?? readJSON(hd + "/manifest.json")) as? [String: Any], let fs = src["files"] as? [[String: Any]] else { return nil }
+        return fs.map { f in (f["mark"] as? String).map { APHarnessMark(folder: f["folder"] as? String ?? "", path: f["path"] as? String ?? "", mark: $0) } ?? harnessMark(f) }
     }
     func unitGitOK(_ n: Int) -> Bool {
         let r = repoOf(cwd(n))
