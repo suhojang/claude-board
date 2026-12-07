@@ -336,7 +336,7 @@ final class Store: ObservableObject {
         // 탭 짝짓기는 넘긴 세션까지 모두 본다 — 보드 탭에서 넘긴 원래 claude 가 그 탭에 남아 있을 수 있고(탭 줄 이름·쥔 목록),
         // 카드 목록에서만 뺀다
         // 1초 타이머·알림 관찰자 모두 메인 스레드. 탭 claude 가 넘긴 작업을 붙여 보는 중이면 탭은 그 작업 세션을 따라간다(parkedFrom = 넘긴 쪽 → 이어 받은 작업)
-        let parkedFrom = MainActor.assumeIsolated { TerminalHub.shared.pair(sessions); return TerminalHub.shared.parkedFrom }
+        let parkedFrom = MainActor.assumeIsolated { TerminalHub.shared.pair(sessions, handedTo: scan.handedTo); return TerminalHub.shared.parkedFrom }
         // 넘긴 세션은 이어 받은 세션의 카드가 있을 때만 뺀다 — 그 세션 파일이 없으면(아직 hook 이 안 왔거나 지워짐) 지금처럼 보인다.
         // 탭이 이어 받은 작업을 따라가는 동안의 탭 claude 세션도 뺀다(그 탭의 카드는 작업 쪽 하나). 이어 받은 쪽 카드는 제목이 비면 넘긴 쪽 제목을 물려받는다.
         // groups 가 이 목록으로 만들어지므로 상태별 개수·메뉴 막대·감독 말·종료 확인도 함께 빠진다

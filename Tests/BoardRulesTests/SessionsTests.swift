@@ -167,6 +167,17 @@ private func record(_ json: String) throws -> [String: Any] {
             #expect(o.map { ($0.message, $0.state, $0.projectDir, $0.since) == (s.message, s.state, s.projectDir, s.since) } == true)
         }
     }
+
+    // 보드 탭 줄의 지금 하는 일(TerminalHub.pair 가 화면 세션에 씀)도 카드와 같은 함수로 물려받는다 — 디버거 다시 재현에서 찾은 것:
+    // 탭이 따라가는 작업(parked)은 물려받기 전 값이라 탭 줄이 요청 전이었다. 이 함수는 숨기지 않고 목록·차례를 그대로 둔다
+    @Test("보드 탭 줄도 같은 함수(inheritTopics) — 넘긴 탭 claude 는 숨기지 않고, 따라가는 작업은 그 제목") func 탭_줄_제목() {
+        let all = [session("tab", topic: "원래 요청"), session("job"), session("other")]
+        let out = inheritTopics(all, handedTo: [:], parkedFrom: ["tab": "job"])
+        #expect(out.map { "\($0.id): \($0.title)" } == ["tab: 원래 요청", "job: 원래 요청", "other: 요청 전"])
+        #expect(doing(out[1]) == "원래 요청")
+        // 넘기기가 없으면 그대로
+        #expect(inheritTopics(all, handedTo: [:], parkedFrom: [:]) == all)
+    }
 }
 
 struct InheritRow: Row {

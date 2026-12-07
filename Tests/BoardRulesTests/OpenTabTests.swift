@@ -131,6 +131,23 @@ struct OpenTabTests {
         }
     }
 
+    // 거절 까닭은 답과 보드 기록 파일(board.log)에 남는다 — 검사 전의 첫 인자를 줄여 적는다(리뷰 고침)
+    @Test("claude 가 아닌 첫 인자는 줄여 적는다 — KEY=값 의 값은 가리고, 제어 문자는 ·, 앞 32자까지", arguments: [
+        (["ANTHROPIC_API_KEY=sk-ant-비밀값-0123456789", "claude", "첫 요청"], "ANTHROPIC_API_KEY=…", ["sk-ant", "비밀값", "첫 요청"]),
+        (["\u{1B}[2K\u{1B}[1A가짜 줄", "claude"], "·[2K·[1A가짜 줄", ["\u{1B}"]),
+        (["a\u{9B}b\u{2028}c"], "a·b·c", ["\u{9B}", "\u{2028}"]),
+        ([String(repeating: "x", count: 500)], String(repeating: "x", count: 32) + "…", [String(repeating: "x", count: 33)]),
+        (["/usr/local/bin/claude"], "/usr/local/bin/claude", []),
+        (["bash", "-c", "echo 비밀"], "bash", ["비밀", "-c"]),
+    ])
+    func 첫_인자_줄이기(argv: [String], shown: String, hidden: [String]) {
+        guard case .failure(let e) = openTabPrepare(cwd: "/w", title: nil, argv: argv, newID: Self.newID) else { Issue.record("받음"); return }
+        let why = e.reply.why ?? ""
+        #expect(e.reply.status == "bad-args")
+        #expect(why.hasSuffix(": " + shown), "\(why)")
+        for h in hidden { #expect(!why.contains(h), "\(why)") }
+    }
+
     @Test("--cwd 는 절대 경로")
     func cwd() {
         guard case .failure(let e) = openTabPrepare(cwd: "w", title: nil, argv: ["claude"], newID: Self.newID) else { Issue.record("받음"); return }

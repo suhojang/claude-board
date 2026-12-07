@@ -211,11 +211,23 @@ public func tabTitleOK(_ title: String) -> Bool {
     !title.isEmpty && pasteSafe(title) && !title.contains("\n") && !title.contains("\t") && title.count <= 100
 }
 
+/// 거절 까닭에 보일 첫 인자 — 검사 전의 바깥 값이고 답과 보드 기록 파일(board.log)에 남으므로 줄여 적는다:
+/// = 가 들면 그 뒤(KEY=값 꼴의 값, `-- ANTHROPIC_API_KEY=… claude` 같은 실수)는 가리고, 제어 문자는 · 로, 앞 32자까지만
+func openTabArgHint(_ arg: String?) -> String {
+    guard let arg else { return "(없음)" }
+    var s = arg
+    if let eq = s.firstIndex(of: "=") { s = String(s[...eq]) + "…" }
+    s = String(String.UnicodeScalarView(s.unicodeScalars.map { v in
+        v.value < 0x20 || v.value == 0x7F || (0x80...0x9F).contains(v.value) || v.value == 0x2028 || v.value == 0x2029 ? "·" : v
+    }))
+    return s.count > 32 ? String(s.prefix(32)) + "…" : s
+}
+
 /// 요청을 검사하고 띄울 꼴로 고친다. newID 는 새 세션에 붙일 id(앱이 UUID 로 만들어 넘긴다)
 public func openTabPrepare(cwd: String, title: String?, argv: [String], newID: String) -> Result<OpenTabPlanInput, OpenTabFailure> {
     guard cwd.hasPrefix("/"), pasteSafe(cwd), !cwd.contains("\n"), !cwd.contains("\t") else { return .failure(.badArgs("--cwd 는 절대 경로여야 합니다: \(cwd)")) }
     guard argv.first == "claude" else {
-        return .failure(.badArgs("claude 명령만 띄웁니다(-- 뒤 첫 인자가 claude 여야 함): \(argv.first ?? "(없음)")"))
+        return .failure(.badArgs("claude 명령만 띄웁니다(-- 뒤 첫 인자가 claude 여야 함): \(openTabArgHint(argv.first))"))
     }
     guard argv.allSatisfy(pasteSafe) else { return .failure(.badArgs("인자에 제어 문자가 있습니다(줄바꿈·탭만 됨)")) }
     if let title {

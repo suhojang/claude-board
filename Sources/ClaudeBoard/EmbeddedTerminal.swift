@@ -245,25 +245,34 @@ private let boardLogLock = NSLock()
 
 // 보드 기록 파일에 한 줄 남긴다 — 보드는 그대로 동작해야 하는 문제(단축키 등록 실패·AppleScript 오류 등)를 적는다.
 // 할 일은 BoardRules boardLogStep(없으면 만들기, 1 MB 를 넘으려 하면 board.log.1 하나로 돌려 쓰기), 줄 꼴은 boardLogLine(지역 시각 + 시간대).
-// 파일은 0600 으로 만들고(예전 판이 0644 로 만든 파일도 0600 으로 좁힌다), 그 자리가 바로 가기면 따라가지 않고 쓰지 않는다
+// 파일은 0600 으로 만들고(예전 판이 0644 로 만든 파일도 0600 으로 좁힌다), 그 자리가 바로 가기·폴더·하드 링크면 쓰지 않는다(boardLogWritable)
 func boardLog(_ message: String) {
     let path = boardLogAt.path
     let line = Data(boardLogLine(message, at: Date(), timeZone: .current).utf8)
+    func file(_ st: stat) -> BoardLogFile {
+        BoardLogFile(size: Int(st.st_size), regular: st.st_mode & S_IFMT == S_IFREG, links: Int(st.st_nlink))
+    }
     boardLogLock.lock(); defer { boardLogLock.unlock() }
     var st = stat()
-    let size: Int? = lstat(path, &st) == 0 ? Int(st.st_size) : nil
-    switch boardLogStep(size: size, adding: line.count) {
+    switch boardLogStep(file: lstat(path, &st) == 0 ? file(st) : nil, adding: line.count) {
+    case .skip:
+        return
     case .create:
-        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        // 새로 만드는 폴더만 0700(이미 있는 ~/.claude/notifier 등의 권한은 바꾸지 않는다)
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
     case .rotate:
-        rename(path, boardLogRotated(path))
+        // 앞 파일 자리에 옮기지 못하면(그 자리가 폴더 등) 이 줄은 버린다 — 상한을 넘은 파일에 계속 덧붙이지 않게
+        guard rename(path, boardLogRotated(path)) == 0 else { return }
     case .append:
         break
     }
     let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard fd >= 0 else { return }
     defer { close(fd) }
-    if fstat(fd, &st) == 0, st.st_mode & 0o077 != 0 { fchmod(fd, 0o600) }
+    // 연 뒤 다시 본다(lstat 과 open 사이에 바뀌었을 수 있다) — 일반 파일이 아니거나 하드 링크면 쓰지 않는다
+    guard fstat(fd, &st) == 0, boardLogWritable(file(st)) else { return }
+    if st.st_mode & 0o077 != 0 { fchmod(fd, 0o600) }
     _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
 }
 
@@ -1204,17 +1213,21 @@ final class SplitNode {
 
     // 세션 목록을 다시 읽을 때마다 탭의 화면들과 짝짓는다 — 규칙(tty·headless 조상·셸만 남은 화면·넘긴 작업 따라가기·경로 상태 점)은
     // BoardRules 의 pairTabs(TabPairing.swift). 여기서는 화면의 지금 값을 떠서 넘기고 결과를 화면·@Published 에 쓴다(바뀐 것만)
-    func pair(_ sessions: [Session]) {
+    // handedTo 는 대화를 넘긴 세션 → 이어 받은 세션(scanSessions). 화면 세션(탭 줄의 지금 하는 일)도 카드처럼 이어 받은 세션의 제목을 물려받는다(inheritTopics)
+    func pair(_ sessions: [Session], handedTo: [String: String] = [:]) {
         let all = surfaces
         let r = pairTabs(sessions, screens: tabs.flatMap { t in t.surfaces.map { $0.screen(in: t.workspace) } },
                          probe: tabProbe, processes: SystemProcessControl(), live: ClaudeNames.shared)
+        var titled: [String: Session] = [:]
+        for s in inheritTopics(sessions, handedTo: handedTo, parkedFrom: r.parkedFrom) where titled[s.id] == nil { titled[s.id] = s }
         for (t, p) in zip(all, r.screens) {
+            let session = p.session.map { titled[$0.id] ?? $0 }, parked = p.parked.map { titled[$0.id] ?? $0 }
             if t.sessionId != p.sessionId { t.sessionId = p.sessionId }
             if t.command != p.command { t.command = p.command }
             if t.mdRenderOff != p.mdRenderOff { t.mdRenderOff = p.mdRenderOff }
-            if t.session != p.session { t.session = p.session }
+            if t.session != session { t.session = session }
             rememberMdRenderOff(p.mdRenderOffSession)   // 끈 화면에서 세션 id 가 바뀌어도(/clear 등) 끈 채로 이어 열게
-            if t.parked != p.parked { t.parked = p.parked }
+            if t.parked != parked { t.parked = parked }
         }
         if r.paired != paired { paired = r.paired }
         if r.ownedHeadless != tabOwnedHeadless { tabOwnedHeadless = r.ownedHeadless }
