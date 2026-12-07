@@ -180,11 +180,12 @@ struct MiniBoard: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 2) {
-                        // 작은 크기의 실행 줄 — 상태 꼬리표와 "2/4 제목" 한 줄, 막대는 뺌(와이어프레임 보드 본체 ⑧)
-                        ForEach(autopilot.runs) { r in
+                        // 작은 크기의 실행 줄 — 상태 꼬리표와 "2/4 제목" 한 줄, 막대는 뺌(와이어프레임 보드 본체 ⑧). 내 차례인 실행을 먼저(디버거 4 고침)
+                        ForEach(apTurnFirst(autopilot.runs)) { r in
                             EverySecond { now in APRunLine(run: r, minutes: r.unitMinutes(now), compact: true).equatable() }
                         }
-                        ForEach(autopilot.awaiting) { r in APEndedLine(run: r, compact: true).equatable() }
+                        // 끝난 실행 줄은 둘부터 "결과 리뷰 기다림 n" 한 줄로 접는다 — 경로 줄이 밀리지 않게(디버거 6 고침)
+                        APEndedBlock(ap: autopilot, compact: true, spacing: 2)
                         ForEach(store.groups) { g in MiniRow(g: g) }
                     }
                 }

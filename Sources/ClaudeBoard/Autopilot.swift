@@ -441,6 +441,7 @@ struct APLogGroup: Identifiable {
     @Published var historyProject: String? { didSet { if historyProject != oldValue { tick() } } }
     @Published private(set) var awaiting: [APRun] = []    // 끝났고 합치기·승격을 기다리는 실행(최근 것부터) — 보드 본체의 끝난 실행 줄
     @Published var screen: APScreen = .board { didSet { if screen != oldValue { tick() } } }
+    @Published var awaitingOpen = false   // 접힌 "결과 리뷰 기다림 n" 줄을 펼쳤나(보드 본체·미니가 함께, 디버거 4·6 고침)
     private var cache: [String: (stamp: [Double], run: APRun?)] = [:]
     // 합치기·승격의 "나중에" — 실행 id → 다시 보일 시각. 하루 동안 보드 본체의 끝난 실행 줄에서 숨기고, 하루 뒤 한 번 다시 알린다(4단계 ⑩-3, APNotices)
     private var later: [String: Double] = UserDefaults.standard.dictionary(forKey: "autopilotMergeLater") as? [String: Double] ?? [:]
@@ -1713,6 +1714,62 @@ struct APEndedLine: View, Equatable {
         .hint("\(apRunTitle(run)) 실행(\(run.name))이 끝났습니다. \(scoreFull)."
               + (run.state == "error" && !run.reason.isEmpty ? " 오류로 멈춤: " + apRunWords(run, apPlain(run.reason)) : "") + " 눌러서 결과 리뷰(바뀐 줄을 보고 합치기)")
         .accessibilityIdentifier("ap-ended-\(run.id)")
+    }
+}
+
+// 보드 본체·미니의 도는 실행 차례 — 내 차례(apMyTurn: 엔진 꺼짐·직접 하는 중·일시정지 등)인 실행을 먼저, 그 안은 원래 차례(출발 순) 그대로(디버거 4 고침)
+func apTurnFirst(_ runs: [APRun]) -> [APRun] { runs.filter { apMyTurn($0) != nil } + runs.filter { apMyTurn($0) == nil } }
+
+// 끝난 실행 줄을 "결과 리뷰 기다림 n" 한 줄로 접는가(디버거 4·6 고침) — 보드(넓음·중간)는 세 줄(약 240pt)부터, 미니는 두 줄부터.
+// 보드는 두 줄까지는 줄마다 보여도 중간 크기(높이 420 안팎)에서 도는 실행 카드와 경로 카드가 한 화면에 들고, 미니는 한 줄이 경로 한 줄과 같은 높이라
+// 둘부터 접어야 경로 줄이 밀리지 않는다(미니 창 높이는 경로 수로만 잡는다 — BoardTiers 의 높이 셈은 그대로)
+func apFoldEnded(_ n: Int, compact: Bool) -> Bool { n >= (compact ? 2 : 3) }
+
+// 끝났고 결과 리뷰를 기다리는 실행 줄 묶음 — 적으면 줄마다(APEndedLine), 많으면 접은 한 줄(ap-ended-fold, 누르면 펼침·접기).
+// 부르는 쪽의 VStack 안에 그대로 놓인다(접지 않으면 줄들이 부르는 쪽 간격으로 늘어선다)
+struct APEndedBlock: View {
+    @ObservedObject var ap: AutopilotStore
+    var compact = false
+    var spacing: CGFloat = 12
+    @State private var hover = false
+
+    var body: some View {
+        let list = ap.awaiting
+        if apFoldEnded(list.count, compact: compact) {
+            VStack(spacing: spacing) {
+                fold(list)
+                if ap.awaitingOpen {
+                    ForEach(list) { r in APEndedLine(run: r, compact: compact).equatable().transition(.opacity) }
+                }
+            }
+        } else {
+            ForEach(list) { r in APEndedLine(run: r, compact: compact).equatable().transition(.opacity) }
+        }
+    }
+
+    private func fold(_ list: [APRun]) -> some View {
+        let open = ap.awaitingOpen
+        let errors = list.filter { $0.state == "error" }.count
+        return Button { withAnimation(foldSpring) { ap.awaitingOpen.toggle() } } label: {
+            HStack(spacing: compact ? 6 : 7) {
+                Image(systemName: "chevron.right").font(.system(size: compact ? 9 : 10, weight: .bold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
+                Image(systemName: "steeringwheel").font(.system(size: compact ? 11 : 13, weight: .bold)).foregroundStyle(Palette.accent)
+                Text("결과 리뷰 기다림 \(list.count)").boardFont(compact ? APType.body : APType.label, weight: .bold).monospacedDigit().lineLimit(1)
+                if errors > 0 { APChip(text: compact ? "오류 \(errors)" : "오류로 멈춤 \(errors)", color: APColor.fail, strong: true) }
+                Spacer(minLength: 4)
+                Text(open ? "접기" : "펼치기").boardFont(APType.note).foregroundStyle(.secondary).fixedSize()
+            }
+            .environment(\.apMini, compact)
+            .padding(compact ? 6 : 10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(hover ? 0.08 : 0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(APColor.wait.opacity(0.30), lineWidth: 0.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickable($hover)
+        .hint("끝났고 결과 리뷰(바뀐 줄을 보고 합치기)를 기다리는 실행 \(list.count)개" + (errors > 0 ? "(오류로 멈춤 \(errors)개)" : "") + ". 눌러서 " + (open ? "접기" : "펼치기"))
+        .accessibilityIdentifier("ap-ended-fold")
     }
 }
 
