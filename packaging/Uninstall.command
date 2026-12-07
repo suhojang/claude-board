@@ -41,8 +41,11 @@ if [ -d "$WT" ]; then
   echo "   정리했습니다(원래 저장소의 autopilot 가지는 그대로 둡니다)."
 fi
 
-echo "4) 알림 패널·hook 스크립트·저장한 계정 제거"
-for f in claude-notifier notify.py state.py board-tui.py hooks.py notify-position login-launch-off; do rm -f "$N/$f"; done
+echo "4) 알림 패널·hook 스크립트·보드 기록·저장한 계정 제거"
+# 보드가 쓰는 기록·표지(board.log·.1, 계정 자동 전환·업데이트 기록, 전체 알림 끄기 표지, 배운 모델별 컨텍스트 크기).
+# context/ 는 사용자 상태줄 스크립트가 쓰는 자리라 두고, 남아 있으면 아래 rmdir 은 실패한다(그대로 둠)
+for f in claude-notifier notify.py state.py board-tui.py hooks.py notify-position login-launch-off board.log board.log.1 \
+         auto-switch.log update.log mute-all context-windows.json; do rm -f "$N/$f"; done
 rm -rf "$N/sessions" "$N/__pycache__" "$N/plugins"
 # 계정 전환용으로 저장해 둔 로그인 토큰(키체인)과 계정 목록 — 지금 Claude Code 로그인("Claude Code-credentials")은 그대로 둔다
 while security delete-generic-password -s "Claude Board-account" >/dev/null 2>&1; do :; done

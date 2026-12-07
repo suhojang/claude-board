@@ -130,21 +130,21 @@ private func record(_ json: String) throws -> [String: Any] {
 
 @Suite("카드에 보일 세션") struct VisibleSessionsTests {
     @Test("넘긴 세션은 이어 받은 세션이 있을 때만, 탭이 작업을 따라가는 동안의 탭 claude 는 늘 뺀다", arguments: [
-        ([String: String](), [String](), ["a", "b"], ["a", "b"]),
-        (["a": "b"], [], ["a", "b"], ["b"]),                            // 이어 받은 b 가 있으면 넘긴 a 를 뺀다
-        (["a": "z"], [], ["a", "b"], ["a", "b"]),                       // 이어 받은 세션 파일이 없으면 그대로
-        ([:], ["a"], ["a", "b"], ["b"]),                                // 보드 탭이 이어 받은 작업을 따라가는 동안의 탭 claude
-        (["a": "b"], ["c"], ["a", "b", "c", "d"], ["b", "d"]),
-        (["a": "b", "b": "c"], [], ["a", "b", "c"], ["c"]),             // 두 번 넘김
+        ([String: String](), [String: String](), ["a", "b"], ["a", "b"]),
+        (["a": "b"], [:], ["a", "b"], ["b"]),                           // 이어 받은 b 가 있으면 넘긴 a 를 뺀다
+        (["a": "z"], [:], ["a", "b"], ["a", "b"]),                      // 이어 받은 세션 파일이 없으면 그대로
+        ([:], ["a": "b"], ["a", "b"], ["b"]),                           // 보드 탭이 이어 받은 작업을 따라가는 동안의 탭 claude
+        (["a": "b"], ["c": "d"], ["a", "b", "c", "d"], ["b", "d"]),
+        (["a": "b", "b": "c"], [:], ["a", "b", "c"], ["c"]),            // 두 번 넘김
     ])
-    func 표(handedTo: [String: String], parkedFrom: [String], ids: [String], expected: [String]) {
-        let shown = visibleSessions(ids.map { session($0) }, handedTo: handedTo, parkedFrom: Set(parkedFrom))
+    func 표(handedTo: [String: String], parkedFrom: [String: String], ids: [String], expected: [String]) {
+        let shown = visibleSessions(ids.map { session($0) }, handedTo: handedTo, parkedFrom: parkedFrom)
         #expect(shown.map(\.id) == expected)
     }
 
     @Test("끝난 세션도 넘겼으면 뺀다") func 끝난_세션() {
         let shown = visibleSessions([session("a", state: "ended"), session("b", state: "working")],
-                                    handedTo: ["a": "b"], parkedFrom: [])
+                                    handedTo: ["a": "b"], parkedFrom: [:])
         #expect(shown.map(\.id) == ["b"])
     }
 
@@ -152,10 +152,64 @@ private func record(_ json: String) throws -> [String: Any] {
     @Test("session_id 없는 세션 파일도 넘긴 세션으로 맞춘다") func 세션_id_맞추기() throws {
         let from = sessionID(try record(#"{"state":"waiting"}"#), fileName: "old-1.json")
         let to = sessionID(try record(#"{"session_id":"new-2"}"#), fileName: "new-2.json")
-        let shown = visibleSessions([session(from), session(to)], handedTo: [from: to], parkedFrom: [])
+        let shown = visibleSessions([session(from), session(to)], handedTo: [from: to], parkedFrom: [:])
         #expect(shown.map(\.id) == ["new-2"])
     }
+
+    @Test("이어 받은 세션의 카드 제목 — 비어 있으면 넘긴 세션의 제목을 물려받는다", arguments: inheritRows)
+    func 제목_물려받기(_ row: InheritRow) {
+        let all = row.sessions.map { session($0.id, message: $0.message, topic: $0.topic) }
+        let shown = visibleSessions(all, handedTo: row.handedTo, parkedFrom: row.parkedFrom)
+        #expect(shown.map { "\($0.id): \($0.title)" } == row.expected)
+        // 제목 말고는 그대로(답 글·상태·경로·시각)
+        for s in shown {
+            let o = all.first { $0.id == s.id }
+            #expect(o.map { ($0.message, $0.state, $0.projectDir, $0.since) == (s.message, s.state, s.projectDir, s.since) } == true)
+        }
+    }
+
+    // 보드 탭 줄의 지금 하는 일(TerminalHub.pair 가 화면 세션에 씀)도 카드와 같은 함수로 물려받는다 — 디버거 다시 재현에서 찾은 것:
+    // 탭이 따라가는 작업(parked)은 물려받기 전 값이라 탭 줄이 요청 전이었다. 이 함수는 숨기지 않고 목록·차례를 그대로 둔다
+    @Test("보드 탭 줄도 같은 함수(inheritTopics) — 넘긴 탭 claude 는 숨기지 않고, 따라가는 작업은 그 제목") func 탭_줄_제목() {
+        let all = [session("tab", topic: "원래 요청"), session("job"), session("other")]
+        let out = inheritTopics(all, handedTo: [:], parkedFrom: ["tab": "job"])
+        #expect(out.map { "\($0.id): \($0.title)" } == ["tab: 원래 요청", "job: 원래 요청", "other: 요청 전"])
+        #expect(doing(out[1]) == "원래 요청")
+        // 넘기기가 없으면 그대로
+        #expect(inheritTopics(all, handedTo: [:], parkedFrom: [:]) == all)
+    }
 }
+
+struct InheritRow: Row {
+    let note: String
+    var handedTo: [String: String] = [:]
+    var parkedFrom: [String: String] = [:]
+    let sessions: [(id: String, topic: String, message: String)]
+    let expected: [String]       // "세션 id: 카드 제목"
+}
+
+private let inheritRows: [InheritRow] = [
+    .init(note: "/bg 로 포크된 새 세션은 요청 hook 이 없어 제목이 비므로 넘긴 세션의 제목을 물려받는다(예전: 요청 전)", handedTo: ["a": "b"],
+          sessions: [("a", "원래 요청", ""), ("b", "", "")], expected: ["b: 원래 요청"]),
+    .init(note: "이어 받은 세션에 자기 제목이 생기면(새 요청) 그것", handedTo: ["a": "b"],
+          sessions: [("a", "원래 요청", ""), ("b", "새 요청", "")], expected: ["b: 새 요청"]),
+    .init(note: "넘긴 세션 파일이 없으면 물려받지 않는다(요청 전 그대로)", handedTo: ["a": "b"],
+          sessions: [("b", "", "")], expected: ["b: 요청 전"]),
+    .init(note: "이어 받은 세션의 답 글보다 물려받은 제목이 먼저(넘기기 전 카드와 같은 제목)", handedTo: ["a": "b"],
+          sessions: [("a", "원래 요청", "끝난 답"), ("b", "", "새 답")], expected: ["b: 원래 요청"]),
+    .init(note: "넘긴 세션도 제목이 없으면 물려받지 않는다(자기 답 글)", handedTo: ["a": "b"],
+          sessions: [("a", "", "앞 답"), ("b", "", "새 답")], expected: ["b: 새 답"]),
+    .init(note: "두 번 넘김 — 가운데 세션도 비었으면 그 앞으로 거슬러 간다", handedTo: ["a": "b", "b": "c"],
+          sessions: [("a", "원래 요청", ""), ("b", "", ""), ("c", "", "")], expected: ["c: 원래 요청"]),
+    .init(note: "보드 탭이 따라가는 작업(넘긴 탭 claude → 이어 받은 작업)도 물려받는다", parkedFrom: ["a": "b"],
+          sessions: [("a", "원래 요청", ""), ("b", "", "")], expected: ["b: 원래 요청"]),
+    .init(note: "넘기기와 상관없는 세션은 그대로", handedTo: ["a": "b"],
+          sessions: [("a", "원래 요청", ""), ("b", "", ""), ("c", "", "")], expected: ["b: 원래 요청", "c: 요청 전"]),
+    .init(note: "거슬러 가는 길이 고리(a → c → a)를 이뤄도 멈춘다", handedTo: ["a": "b", "c": "a"], parkedFrom: ["a": "c"],
+          sessions: [("a", "", ""), ("b", "", ""), ("c", "", "")], expected: ["b: 요청 전"]),
+    .init(note: "거슬러 가다 제목이 있는 세션에서 멈춘다(고리 앞)", handedTo: ["a": "b", "c": "a"], parkedFrom: ["a": "c"],
+          sessions: [("a", "", ""), ("b", "", ""), ("c", "원래 요청", "")], expected: ["b: 원래 요청"]),
+]
 
 // MARK: - 카드 묶음·정렬
 
@@ -218,7 +272,7 @@ private func record(_ json: String) throws -> [String: Any] {
             session("new", dir: "/y", state: "working", updated: 6),
             session("z", dir: "/z", state: "idle", updated: 7),
         ]
-        let groups = sortGroups(groupSessions(visibleSessions(all, handedTo: ["old": "new"], parkedFrom: [])), pinned: [])
+        let groups = sortGroups(groupSessions(visibleSessions(all, handedTo: ["old": "new"], parkedFrom: [:])), pinned: [])
         #expect(groups.map(\.id) == ["/y", "/z"])
     }
 }

@@ -49,11 +49,12 @@ public struct TabPairing: Equatable, Sendable {
     public let paired: [String: UUID]          // 세션 id → 그 세션이 도는 화면(tty 로 짝지은 세션, 화면 안에서 시작된 headless)
     public let ownedHeadless: Set<String>      // 화면 안에서 시작된 headless 세션(claude -p) — 화면이 닫히면 함께 끝난다
     public let parkedTabs: [String: UUID]      // 화면 claude 가 넘긴 대화를 이어 받은 작업의 세션 id → 그 화면(paired 에는 넣지 않는다)
-    public let parkedFrom: Set<String>         // 넘긴 쪽(화면 claude)의 세션 id — 그 작업을 따라가는 동안 카드 목록에서 뺀다
+    public let parkedFrom: [String: String]    // 넘긴 쪽(화면 claude)의 세션 id → 이어 받은 작업의 세션 id — 넘긴 쪽은 그 작업을 따라가는 동안 카드 목록에서 빼고,
+                                               // 작업 쪽 카드는 제목이 없으면 넘긴 쪽 제목을 물려받는다(visibleSessions)
     public let workspaceStates: [String: String]   // 경로 줄 상태 점 — 경로마다 그 화면들의 세션 가운데 가장 급한 상태
 
     public init(screens: [ScreenPairing], paired: [String: UUID], ownedHeadless: Set<String>, parkedTabs: [String: UUID],
-                parkedFrom: Set<String>, workspaceStates: [String: String]) {
+                parkedFrom: [String: String], workspaceStates: [String: String]) {
         self.screens = screens; self.paired = paired; self.ownedHeadless = ownedHeadless; self.parkedTabs = parkedTabs
         self.parkedFrom = parkedFrom; self.workspaceStates = workspaceStates
     }
@@ -94,7 +95,7 @@ public func pairTabs(_ sessions: [Session], screens: [TabScreen], probe: TabProb
     for s in sessions where s.state != "ended" && s.headless && s.pid > 0 {
         if let id = tabAncestor(s.pid, leaders, processes) { map[s.id] = id; owned.insert(s.id) }
     }
-    var parked: [String: UUID] = [:], from: Set<String> = [], out: [ScreenPairing] = []
+    var parked: [String: UUID] = [:], from: [String: String] = [:], out: [ScreenPairing] = []
     for (i, t) in screens.enumerated() {
         let running = main[t.id] != nil || probe.runsClaude(t.id)
         var command = t.command, off = t.mdRenderOff
@@ -108,7 +109,7 @@ public func pairTabs(_ sessions: [Session], screens: [TabScreen], probe: TabProb
         var p: Session? = nil
         if let s, s.state != "ended", let job = live.parkedJob(s.pid, session: s.id) {
             p = sessions.first { $0.id != s.id && $0.id.hasPrefix(job) && $0.state != "ended" }
-            if let p { parked[p.id] = t.id; from.insert(s.id) }
+            if let p { parked[p.id] = t.id; from[s.id] = p.id }
         }
         out.append(ScreenPairing(id: t.id, sessionId: sessionIds[i], command: command, mdRenderOff: off, session: s, parked: p))
     }

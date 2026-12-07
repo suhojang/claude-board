@@ -91,7 +91,8 @@ private final class FakeTabs: BoardTabs, @unchecked Sendable {
     var parked: [String: UUID] = [:]
     var foreground = Set<UUID>()                       // 그 화면 앞에 세션 pid 가 있다
     var driveOK = true
-    var prompts: [String: UUID] = [:]                  // "세션|경로" → 셸 프롬프트로 남은 화면
+    var screens: [PromptScreen] = []                   // 이어 열기가 볼 화면 값(cwd 는 앱이 푼 경로)
+    var real: [String: String] = [:]                   // 경로 → 바로 가기를 푼 경로(없으면 그대로)
     var mdRenderOff = false
     var modes: [String: String] = [:]
     init(log: CallLog) { self.log = log }
@@ -103,7 +104,8 @@ private final class FakeTabs: BoardTabs, @unchecked Sendable {
         done(driveOK)
     }
     func reveal(_ id: UUID) { log.calls.append("reveal \(name(id))") }
-    func promptScreen(session: String, dir: String) -> UUID? { log.calls.append("prompt \(session) \(dir)"); return prompts["\(session)|\(dir)"] }
+    func promptScreens() -> [PromptScreen] { log.calls.append("screens"); return screens }
+    func realPath(_ path: String) -> String { log.calls.append("real \(path)"); return real[path] ?? path }
     func run(_ command: String, in screen: UUID, session: String, mdRenderOff: Bool) {
         log.calls.append("run \(name(screen)) \(session) off=\(mdRenderOff) \(command)")
     }
@@ -874,7 +876,7 @@ struct ResumeRow: Row {
     let calls: [String]
 }
 
-private let reopenCarry = ["command s1 claude --resume s1", "paused-clear s1", "prompt s1 /w/proj", "launch /w/proj s1 off=false \(carried)"]
+private let reopenCarry = ["command s1 claude --resume s1", "paused-clear s1", "real /w/proj", "screens", "launch /w/proj s1 off=false \(carried)"]
 private let stillRunning = "toast proj: 세션이 아직 돌고 있지만 그 터미널에 키를 넣지 못했습니다. 그 터미널에서 이어 가 주세요"
 
 private let resumeRows: [ResumeRow] = [
@@ -929,7 +931,7 @@ struct MoveRow: Row {
 
 private let moveRows: [MoveRow] = [
     .init(note: "끝내고 끝나면 보드 새 탭에서 이어 연다(이어서 진행 요청은 붙이지 않는다)",
-          calls: ["drive s1 \(exitSteps)", "wait-exit 42 8.0", "command s1 claude --resume s1", "prompt s1 /w/proj",
+          calls: ["drive s1 \(exitSteps)", "wait-exit 42 8.0", "command s1 claude --resume s1", "real /w/proj", "screens",
                   "launch /w/proj s1 off=false claude --resume s1 +md"]),
     .init(note: "끝내기 단계를 못 넣으면 안내만", driveOK: false,
           calls: ["drive s1 \(exitSteps)", "toast proj: 세션 터미널을 찾지 못해 보드로 옮기지 못했습니다"]),
@@ -969,26 +971,42 @@ struct ReopenRow: Row {
     let note: String
     var resumeCmd = ""
     var carryOn = false
-    var prompt = false      // 그 세션의 셸 프롬프트로 남은 화면이 있다
+    var prompt = false      // 보드 탭 화면 B 가 있다(아래 셋이 그 화면 값)
+    var screenSession = "s1"
+    var atPrompt = true
+    var screenCwd: String? = nil          // 앱이 바로 가기를 풀어 넘긴 화면 경로, 없으면 projectDir
     var off = false
     var projectDir = "/w/proj"
+    var real: [String: String] = [:]      // 바로 가기를 푼 경로(realPath)
     let calls: [String]
 }
 
 private let reopenRows: [ReopenRow] = [
     .init(note: "resume_cmd 가 없으면 claude --resume <id>, 화면이 없으면 프로젝트 경로에 새 탭",
-          calls: ["command s1 claude --resume s1", "prompt s1 /w/proj", "launch /w/proj s1 off=false claude --resume s1 +md"]),
+          calls: ["command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=false claude --resume s1 +md"]),
     .init(note: "resume_cmd 그대로(꾸미기는 포트가 고친다)", resumeCmd: "claude --model opus --resume s1",
-          calls: ["command s1 claude --model opus --resume s1", "prompt s1 /w/proj",
+          calls: ["command s1 claude --model opus --resume s1", "real /w/proj", "screens",
                   "launch /w/proj s1 off=false claude --model opus --resume s1 +md"]),
     .init(note: "셸 프롬프트로 남은 화면이 있으면 그 화면에 넣고 보인다", prompt: true,
-          calls: ["command s1 claude --resume s1", "prompt s1 /w/proj", "run B s1 off=false claude --resume s1 +md", "reveal B"]),
+          calls: ["command s1 claude --resume s1", "real /w/proj", "screens", "run B s1 off=false claude --resume s1 +md", "reveal B"]),
     .init(note: "이어서 진행 — 꾸민 명령 뒤에 요청을 붙이고 표지를 지운 뒤 화면을 찾는다", carryOn: true, prompt: true,
-          calls: ["command s1 claude --resume s1", "paused-clear s1", "prompt s1 /w/proj", "run B s1 off=false \(carried)", "reveal B"]),
+          calls: ["command s1 claude --resume s1", "paused-clear s1", "real /w/proj", "screens", "run B s1 off=false \(carried)", "reveal B"]),
     .init(note: "꾸미기를 끈 세션은 끈 채로", off: true,
-          calls: ["command s1 claude --resume s1", "prompt s1 /w/proj", "launch /w/proj s1 off=true claude --resume s1 +md"]),
+          calls: ["command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=true claude --resume s1 +md"]),
     .init(note: "cwd 가 아니라 프로젝트 경로(claude 를 띄운 폴더)", projectDir: "/w",
-          calls: ["command s1 claude --resume s1", "prompt s1 /w", "launch /w s1 off=false claude --resume s1 +md"]),
+          calls: ["command s1 claude --resume s1", "real /w", "screens", "launch /w s1 off=false claude --resume s1 +md"]),
+    .init(note: "링크가 낀 경로 — 프로젝트 경로도 화면 값과 같은 풀이로 푼 뒤 견주어 셸만 남은 그 화면에 연다(/private/tmp 와 /tmp)",
+          prompt: true, screenCwd: "/tmp/proj", projectDir: "/private/tmp/proj", real: ["/private/tmp/proj": "/tmp/proj"],
+          calls: ["command s1 claude --resume s1", "real /private/tmp/proj", "screens", "run B s1 off=false claude --resume s1 +md", "reveal B"]),
+    .init(note: "견주는 것은 푼 경로 — 프로젝트 경로 글자가 화면 값과 같아도 풀면 다른 폴더면 새 탭(새 탭은 기록의 경로 그대로)",
+          prompt: true, screenCwd: "/w/link", projectDir: "/w/link", real: ["/w/link": "/w/real"],
+          calls: ["command s1 claude --resume s1", "real /w/link", "screens", "launch /w/link s1 off=false claude --resume s1 +md"]),
+    .init(note: "그 세션의 화면이라도 다른 폴더의 셸이면 새 탭", prompt: true, screenCwd: "/w/other",
+          calls: ["command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=false claude --resume s1 +md"]),
+    .init(note: "다른 세션이 돌던 화면에는 넣지 않는다", prompt: true, screenSession: "s2",
+          calls: ["command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=false claude --resume s1 +md"]),
+    .init(note: "셸 위에 다른 프로그램이 도는 화면에는 넣지 않는다", prompt: true, atPrompt: false,
+          calls: ["command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=false claude --resume s1 +md"]),
 ]
 
 struct OpenRow: Row {
@@ -1007,9 +1025,9 @@ private let openRows: [OpenRow] = [
     .init(note: "보드 탭 세션은 그 화면으로", place: .tab(tabA, headless: false), calls: ["parked s1", "place s1", "reveal A"]),
     .init(note: "보드 탭 안의 claude -p 도 그 화면으로", place: .tab(tabA, headless: true), calls: ["parked s1", "place s1", "reveal A"]),
     .init(note: "끝난 세션은 보드 새 탭에서 이어 연다", place: .ended,
-          calls: ["parked s1", "place s1", "command s1 claude --resume s1", "prompt s1 /w/proj", "launch /w/proj s1 off=false claude --resume s1 +md"]),
+          calls: ["parked s1", "place s1", "command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=false claude --resume s1 +md"]),
     .init(note: "끝난 일시중지 세션은 이어서 진행", place: .ended, paused: true,
-          calls: ["parked s1", "place s1", "command s1 claude --resume s1", "paused-clear s1", "prompt s1 /w/proj",
+          calls: ["parked s1", "place s1", "command s1 claude --resume s1", "paused-clear s1", "real /w/proj", "screens",
                   "launch /w/proj s1 off=false \(carried)"]),
     .init(note: "끝난 백그라운드 세션은 아무것도 하지 않는다", place: .ended, headless: true, calls: ["parked s1", "place s1"]),
     .init(note: "백그라운드 세션은 안내만 — 실행 방식", place: .background, mode: "--bg",
@@ -1031,7 +1049,7 @@ struct ReopenEndedRow: Row {
     let calls: [String]
 }
 
-private let reopenPlain = ["command s1 claude --resume s1", "prompt s1 /w/proj", "launch /w/proj s1 off=false claude --resume s1 +md"]
+private let reopenPlain = ["command s1 claude --resume s1", "real /w/proj", "screens", "launch /w/proj s1 off=false claude --resume s1 +md"]
 private let notEnded = "toast proj: 세션이 아직 끝나지 않아 다시 열지 않았습니다"
 
 private let reopenEndedRows: [ReopenEndedRow] = [
@@ -1052,10 +1070,23 @@ private let reopenEndedRows: [ReopenEndedRow] = [
     @Test("이어 열기", arguments: reopenRows)
     func 이어_열기(_ row: ReopenRow) {
         let w = World()
-        if row.prompt { w.tabs.prompts["s1|\(row.projectDir)"] = tabB }
+        if row.prompt {
+            w.tabs.screens = [PromptScreen(id: tabB, sessionId: row.screenSession, atPrompt: row.atPrompt, cwd: row.screenCwd ?? row.projectDir)]
+        }
+        w.tabs.real = row.real
         w.tabs.mdRenderOff = row.off
         w.sessions.reopen(session(state: "ended", cwd: "/w/proj/sub", projectDir: row.projectDir, resumeCmd: row.resumeCmd), carryOn: row.carryOn)
         #expect(w.log.calls == row.calls)
+    }
+
+    @Test("이어 열 화면 고르기 — 맞는 화면이 여럿이면 앞 것, 세션 id 를 모르는 화면은 고르지 않는다") func 화면_고르기() {
+        let shell = PromptScreen(id: tabA, sessionId: nil, atPrompt: true, cwd: "/w/proj")
+        let a = PromptScreen(id: tabA, sessionId: "s1", atPrompt: true, cwd: "/w/proj")
+        let b = PromptScreen(id: tabB, sessionId: "s1", atPrompt: true, cwd: "/w/proj")
+        #expect(reopenScreen(session: "s1", dir: "/w/proj", screens: [a, b]) == tabA)
+        #expect(reopenScreen(session: "s1", dir: "/w/proj", screens: [shell, b]) == tabB)
+        #expect(reopenScreen(session: "s1", dir: "/w/proj", screens: [shell]) == nil)
+        #expect(reopenScreen(session: "s1", dir: "/w/proj", screens: []) == nil)
     }
 
     @Test("한 번 누르기의 갈래", arguments: openRows)

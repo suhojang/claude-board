@@ -234,8 +234,10 @@ public protocol BoardTabs: Sendable {
     func drive(_ screen: UUID, _ steps: TerminalSteps, done: @escaping (Bool) -> Void)
     /// 그 화면(또는 탭)을 보이게 한다 — 접혀 있으면 펼치고 보드를 앞으로
     func reveal(_ id: UUID)
-    /// 그 세션이 마지막으로 돌던 화면이 dir 의 셸 프롬프트로 남아 있으면 그 화면
-    func promptScreen(session: String, dir: String) -> UUID?
+    /// 끝난 세션 이어 열기가 볼 보드 탭 화면 값(고르기는 reopenScreen). cwd 는 realPath 와 같은 풀이로 푼 경로
+    func promptScreens() -> [PromptScreen]
+    /// 경로를 화면 값과 견줄 꼴로 — 바로 가기를 풀고(/tmp 와 /private/tmp 도 한 꼴) 끝 빗금을 뗀다. 진짜 어댑터는 바깥 열기와 같은 realDir
+    func realPath(_ path: String) -> String
     /// 그 화면의 셸에 claude 명령을 넣는다
     func run(_ command: String, in screen: UUID, session: String, mdRenderOff: Bool)
     /// dir 에 새 탭을 열고 claude 명령을 넣는다
