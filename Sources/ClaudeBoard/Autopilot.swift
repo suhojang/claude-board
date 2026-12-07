@@ -649,25 +649,27 @@ struct APLogGroup: Identifiable {
     }
 
     // 일시정지·재개·중단 — control.json 을 엔진 control 명령과 같은 꼴({"action","ts"}, 임시 파일을 바꿔 넣음)로 쓴다.
-    // 쓰기 직전에 run.json 을 다시 읽어 끝난 실행이면 쓰지 않는다
-    func send(_ action: String, _ run: APRun, extra: [String: Any] = [:]) {
-        guard sent[run.id] == nil else { return }
+    // 쓰기 직전에 run.json 을 다시 읽어 끝난 실행이면 쓰지 않는다. 쓰지 못했으면 그 까닭(2차 최종 검토 G2: 꺼진 엔진의 중단은 쓴 때만 엔진을 다시 띄운다), 썼으면 nil
+    @discardableResult
+    func send(_ action: String, _ run: APRun, extra: [String: Any] = [:]) -> String? {
+        guard sent[run.id] == nil else { return "앞서 보낸 요청을 엔진이 아직 받지 않았습니다" }
         // 아는 요청이고 출발한·끝나지 않은 실행인지는 규칙 apBoardCanControl(AutopilotRules/Control.swift)
         let state = (apRead(run.dir + "/run.json") as? [String: Any])?["state"] as? String ?? ""
-        guard apBoardCanControl(action, state: state) else { return }
+        guard apBoardCanControl(action, state: state) else { return state.isEmpty ? "run.json 을 읽지 못했습니다" : "지금 상태에서는 이 요청을 보내지 않습니다" }
         let ts = (Date().timeIntervalSince1970 * 1000).rounded() / 1000
         var body: [String: Any] = ["action": action, "ts": ts]
         for (k, v) in extra { body[k] = v }   // 돌려주기의 카드 답 accept(⑫-8)
-        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys]) else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys]) else { return "요청 글을 만들지 못했습니다" }
         let path = run.dir + "/control.json", tmp = path + ".tmp-\(getpid())"
         guard FileManager.default.createFile(atPath: tmp, contents: data + Data("\n".utf8)), rename(tmp, path) == 0 else {
             unlink(tmp)
             boardLog("자율주행 \(run.id): control.json 을 쓰지 못했습니다(\(action))")
-            return
+            return "실행 폴더에 요청(control.json)을 쓰지 못했습니다"
         }
         sent[run.id] = APSent(action: action, ts: ts)
         if action == "restart_from_intake" { restartAsked.insert(run.id) }
         if action == "takeover" { takeoverAsked.insert(run.id) }
+        return nil
     }
 
     // MARK: 터미널로 이어받기와 돌려주기(8단계 ⑫-8, 규칙 AutopilotRules/Takeover.swift)
@@ -709,9 +711,15 @@ struct APLogGroup: Identifiable {
         }
     }
     // 엔진이 꺼진 실행의 중단 — 중단 요청(control.json)을 남긴 뒤 엔진을 다시 띄운다. 다시 뜬 엔진이 일을 잇기 전에 중단을 받아 스스로 정리한다
-    // (가지 되돌리기·기록 저장소·경로 자리 풀기, 엔진 main). 다시 띄우지 못하면 요청은 남고 까닭이 내 차례 띠에 보인다
+    // (가지 되돌리기·기록 저장소·경로 자리 풀기, 엔진 main). 다시 띄우지 못하면 요청은 남고 까닭이 내 차례 띠에 보인다.
+    // 중단 요청을 쓰지 못했으면 다시 띄우지 않는다 — 다시 뜬 엔진이 하던 일을 잇게 되므로(2차 최종 검토 G2). 까닭은 같은 띠에
     func stopDead(_ run: APRun) {
-        send("stop", run)
+        if let why = send("stop", run) {
+            reviveNote[run.id] = APReviveNote(ok: false, why: "중단 요청을 남기지 못해 엔진을 다시 띄우지 않았습니다: \(why).",
+                                              fix: "다시 띄우면 엔진이 하던 일을 잇습니다. 잠시 뒤 중단을 다시 누릅니다.")
+            boardLog("자율주행 \(run.id): 꺼진 엔진의 중단 — 요청을 쓰지 못해 다시 띄우지 않음(\(why))")
+            return
+        }
         revive(run)
     }
     // 이어받은 세션을 보드 탭에서 연다 — 엔진이 claude 를 멈추고 taken_over 로 둔 뒤에만(그 전에 열면 엔진의 -p 와 한 세션을 함께 쥔다).
