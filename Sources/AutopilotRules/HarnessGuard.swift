@@ -90,6 +90,28 @@ public func apHarnessChainDirs(cwds: [String], folders: [String]) -> [APHarnessC
     return out
 }
 
+// 하네스 이름인가(엔진 훑기·사슬): APFS 는 대소문자를 가리지 않아 `.Claude`·`claude.MD` 도 claude 가 읽는 그 자리다 — 접은 꼴(apPathKey)로 본다
+public enum APHarnessName: Equatable, Sendable { case claudeDir, file }
+public func apHarnessName(_ name: String) -> APHarnessName? {
+    switch apPathKey(name) {
+    case ".claude": return .claudeDir
+    case "claude.md", "claude.local.md", ".mcp.json": return .file
+    default: return nil
+    }
+}
+
+// 사슬을 manifest.json 에 남기는 꼴 — 출발 때 한 번 실제 경로로 푼 것을 그대로 쓴다(재는 때마다 다시 풀면, 사슬 폴더가 바로 가기로 바뀐 뒤
+// 작업 폴더가 하네스 폴더 밖으로 풀려 사슬이 통째로 빠진다)
+public func apHarnessChainsJSON(_ cs: [APHarnessChainDir]) -> [[String: String]] { cs.map { ["folder": $0.folder, "rel": $0.rel] } }
+public func apHarnessChainsParse(_ v: Any?) -> [APHarnessChainDir]? {
+    guard let a = v as? [[String: Any]] else { return nil }
+    return a.compactMap { o in
+        guard let f = o["folder"] as? String, let r = o["rel"] as? String, f.hasPrefix("/"),
+              !r.split(separator: "/", omittingEmptySubsequences: false).contains(where: { $0 == ".." || $0 == "." }) || r.isEmpty else { return nil }
+        return APHarnessChainDir(folder: f, rel: r)
+    }
+}
+
 // 이어받기 표지의 하네스 열쇠(폴더가 여럿이면 끝 이름 + 경로)로 폴더를 가릴 수 없는가 — 그러면 돌려받을 때 기준을 바꾸지 않는다(닫힌 쪽)
 public func apHarnessMarkKeysAmbiguous(_ folders: [String]) -> Bool {
     Set(folders.map { ($0 as NSString).lastPathComponent }).count != folders.count

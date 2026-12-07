@@ -43,6 +43,9 @@ private let guardRows: [GuardRow] = [
     .init(note: "깊이 5 작업 폴더의 .claude 가 바로 가기로 생겨도 종류로 잡혀 일시정지",
           base: [m("CLAUDE.md", "aa/10")], now: [m("CLAUDE.md", "aa/10"), m("a/b/c/d/e/.claude", "link:/tmp/x/0")],
           drift: [APHarnessDrift(path: "a/b/c/d/e/.claude", change: "added")], paused: true),
+    .init(note: "단위 작업 폴더 사슬의 폴더가 바로 가기로 바뀌면(그 너머 하네스) 종류로 잡혀 일시정지",
+          base: [m("CLAUDE.md", "aa/10")], now: [m("CLAUDE.md", "aa/10"), m("a/b", "link:/tmp/elsewhere/0")],
+          drift: [APHarnessDrift(path: "a/b", change: "added")], paused: true),
     .init(note: "기준이 없으면(출발 때 지문이 없는 옛 실행) 보지 않음", base: nil, now: [m(".claude/settings.json", "dd/90")], drift: [m(".claude/settings.json", "dd/90")].map { APHarnessDrift(path: $0.path, change: "added") }, paused: false),
 ]
 
@@ -112,6 +115,26 @@ private let guardRows: [GuardRow] = [
     func 사슬상대() {
         let c = apHarnessChainDirs(cwds: ["/w/r/a/b/c/d/e"], folders: ["/w/r"])
         #expect(c.map(\.rel) == ["", "a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e"] && Set(c.map(\.folder)) == ["/w/r"])
+    }
+
+    static let nameRows: [(name: String, want: APHarnessName?, note: String)] = [
+        (".claude", .claudeDir, "폴더"), (".Claude", .claudeDir, "대소문자 섞임(APFS 는 같은 자리)"), (".CLAUDE", .claudeDir, "대문자"),
+        ("CLAUDE.md", .file, "지시"), ("claude.MD", .file, "지시 대소문자"), ("Claude.Local.md", .file, "개인 지시 대소문자"),
+        (".mcp.json", .file, "MCP"), (".MCP.JSON", .file, "MCP 대문자"),
+        (".claudex", nil, "이름이 .claude 로 시작할 뿐"), ("x.claude", nil, "끝이 .claude"), ("CLAUDE.md.bak", nil, "뒤에 더 붙음"), ("README.md", nil, "보통 파일"),
+    ]
+    @Test("하네스 이름은 대소문자를 접어 본다(엔진 훑기·사슬)", arguments: nameRows)
+    func 이름(row: (name: String, want: APHarnessName?, note: String)) {
+        #expect(apHarnessName(row.name) == row.want, "\(row.note)")
+    }
+
+    @Test("사슬은 manifest 에 출발 때 꼴 그대로 남기고 읽는다(이상한 줄은 버림)")
+    func 사슬기록() {
+        let c = apHarnessChainDirs(cwds: ["/w/r/a/b/c/d/e"], folders: ["/w/r"])
+        #expect(apHarnessChainsParse(apHarnessChainsJSON(c)) == c)
+        #expect(apHarnessChainsParse(nil) == nil, "옛 manifest(사슬 없음)는 nil — 부르는 쪽이 정함")
+        let odd: [[String: Any]] = [["folder": "r", "rel": "a"], ["folder": "/w/r", "rel": "a/../x"], ["folder": "/w/r", "rel": 3], ["folder": "/w/r", "rel": "a/b"]]
+        #expect(apHarnessChainsParse(odd) == [APHarnessChainDir(folder: "/w/r", rel: "a/b")])
     }
 
     @Test("새 단위 앞(모델 세션 전)이면 이어받을 세션이 없으니 재개부터 하는 길을 알림")
