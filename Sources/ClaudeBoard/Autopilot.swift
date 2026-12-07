@@ -625,7 +625,8 @@ struct APLogGroup: Identifiable {
         let rec = inRecords ?? APMerge.inRecords(r.id)
         return APPurgeInput(run: r.id, root: autopilotRoot, runDir: r.runDir, state: parsed?.state ?? r.state, wrapped: parsed?.wrapped ?? false,
                             mergeWaiting: parsed?.mergeWaiting ?? false, worktreeLeft: FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude-board/worktrees/" + r.id),
-                            inDraft: APStart.shared.pastId == r.id, exists: FileManager.default.fileExists(atPath: r.runDir), inRecords: rec)
+                            inDraft: APStart.shared.pastId == r.id, exists: FileManager.default.fileExists(atPath: r.runDir), inRecords: rec,
+                            branchesLeft: parsed?.cleanupWaiting ?? false)
     }
     @Published private(set) var purging: String?
     @Published private(set) var purgeError: [String: String] = [:]
@@ -3716,7 +3717,15 @@ extension APRecords {
 
     // 이 실행으로 이어 가면 open(continuing:) 이 치울 다른 출발 준비가 있는가 — 결과 리뷰의 "다음 실행으로 이어 가기"가 먼저 묻는다(2차 검토 S12)
     func dropsDraft(continuing runId: String) -> Bool {
-        runId != pastId && !preparing && !starting && (hasDraft || (freshSource && !dir.isEmpty))
+        runId != pastId && !preparing && !starting && (hasDraft || (freshSource && (!dir.isEmpty || typedInput)))
+    }
+    // 1단계에 사람이 쓴 것이 있는가 — "다음" 전이라 준비 폴더가 없어도 주제 글·자료 링크·새 폴더 이름, 가져오기의 문서·질의·폴더·덧붙일 말을 치우면
+    // 되돌릴 수 없으므로 이어 가기 전에 묻는다(2차 최종 검토 S12 남은 틈)
+    var typedInput: Bool {
+        let has = { (t: String) in !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if source == "topic" { return has(topic.text) || !topic.links.isEmpty || has(topic.newName) }
+        if isImport { return !imp.file.isEmpty || has(imp.query) || has(imp.folder) || has(imp.request) }
+        return false
     }
     var draftLabel: String {
         if hasDraft { return "지난 실행 이어 가기 준비" + (pastRun.map { " · " + ($0.title.isEmpty ? apDay($0.started) + " " + $0.projectName : $0.title) } ?? "") }
@@ -7086,9 +7095,12 @@ struct APQuestions: View {
             // 점검 세션이 끝나지 않았거나(알림) 돌지 않았으면 "걸린 것 없음"(초록) 대신 그렇다고 보인다(2차 검토 G4)
             let cl = s.lines.first { $0.id == "critic" }
             let failed = cl?.state == "warn" && cs["ok"] as? Bool != true
-            let notRun = cl == nil || ["skip", "wait"].contains(cl?.state ?? "")
+            // 기다림(wait — 확인 방법 고치기 중 등 앞 걸음이 끝나면 돈다)은 "점검 기다림", 건너뜀·줄 없음만 "점검 안 함"(2차 최종 검토)
+            let waiting = cl?.state == "wait"
+            let notRun = cl == nil || waiting || cl?.state == "skip"
             let running = cl?.state == "run"
-            let head = failed ? "점검 못 함: 점검 세션이 끝나지 않았습니다(까닭은 준비 알림에)" : running ? "점검 중" : notRun ? "점검 안 함" + ((cl?.note).map { $0.isEmpty ? "" : ": " + $0 } ?? "") : ""
+            let head = failed ? "점검 못 함: 점검 세션이 끝나지 않았습니다(까닭은 준비 알림에)" : running ? "점검 중" : waiting ? "점검 기다림"
+                : notRun ? "점검 안 함" + ((cl?.note).map { $0.isEmpty ? "" : ": " + $0 } ?? "") : ""
             let sumText = ([head].filter { !$0.isEmpty } + found).joined(separator: " · ")
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -8893,7 +8905,7 @@ struct APMergeSheet: View {
             Label { Text(text) } icon: { Image(systemName: state == "error" ? "exclamationmark.triangle.fill" : "stop.circle") }
                 .boardFont(APType.body, weight: .semibold).foregroundStyle(state == "error" ? APColor.fail : Color.secondary)
                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                .hint(state == "error" ? "엔진이 오류로 멈춘 까닭(엔진이 적은 글)" : "멈춘 까닭(엔진이 적은 글)")
+                .hint((state == "error" ? "엔진이 오류로 멈춘 까닭(엔진이 적은 글)" : "멈춘 까닭(엔진이 적은 글)") + ": " + text)   // 세 줄에서 잘린 긴 까닭도 원문 그대로(2차 최종 검토)
                 .accessibilityIdentifier("ap-merge-reason")
         }
     }

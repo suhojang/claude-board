@@ -15,10 +15,11 @@ public struct APPurgeInput: Equatable, Sendable {
     public var inDraft: Bool         // 출발 준비가 이 실행을 이어 가는 중인가
     public var exists: Bool          // 실행 폴더가 아직 있나
     public var inRecords: Bool       // 기록 저장소에 끝난 실행 행이 있나(없으면 실행 폴더가 하나뿐인 사본이다 — 엔진은 끝 기록을 쓰지 못해도 wrapped 로 둔다)
+    public var branchesLeft: Bool    // 커밋 없이 끝나 합칠 것은 없지만 버리지 않은 가지가 남았나(규칙 apCleanupOpen, 2차 최종 검토 — 원래 폴더 모드는 작업 폴더가 없어 worktreeLeft 로 막히지 않는다)
     public init(run: String, root: String, runDir: String, state: String, wrapped: Bool, mergeWaiting: Bool, worktreeLeft: Bool, inDraft: Bool, exists: Bool,
-                inRecords: Bool) {
+                inRecords: Bool, branchesLeft: Bool = false) {
         self.run = run; self.root = root; self.runDir = runDir; self.state = state; self.wrapped = wrapped; self.mergeWaiting = mergeWaiting
-        self.worktreeLeft = worktreeLeft; self.inDraft = inDraft; self.exists = exists; self.inRecords = inRecords
+        self.worktreeLeft = worktreeLeft; self.inDraft = inDraft; self.exists = exists; self.inRecords = inRecords; self.branchesLeft = branchesLeft
     }
 }
 
@@ -40,6 +41,8 @@ public func apPurgeCheck(_ i: APPurgeInput) -> APPurgeDecision {
     guard i.wrapped else { return .refuse("엔진이 끝 정리를 마치지 않았습니다(프로젝트 규칙 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)") }
     guard i.inRecords else { return .refuse("기록 저장소에 이 실행의 결과가 없습니다. 실행 폴더가 하나뿐인 사본이라 지우지 않습니다") }
     if i.mergeWaiting { return .refuse("합치기가 남았습니다. 합치기가 이 실행 폴더의 기록을 쓰므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다") }
+    // 지운 뒤에는 실행 폴더의 가지 기록이 없어 보드에서 버릴 수 없다 — 가지가 남은 채 원문만 지우지 않는다
+    if i.branchesLeft { return .refuse("이 실행의 가지가 남아 있습니다(커밋 없이 끝나 합칠 것은 없음). 지우면 보드에서 가지를 버릴 수 없으므로 결과 리뷰에서 버린 뒤에 지웁니다") }
     if i.worktreeLeft { return .refuse("자율주행 작업 폴더(~/.claude-board/worktrees/\(i.run))가 남아 있습니다. 결과 리뷰에서 버리거나 합친 뒤에 지웁니다") }
     if i.inDraft { return .refuse("출발 준비가 이 실행을 이어 가는 중입니다(남은 할 일의 정의를 이 실행 폴더에서 읽습니다)") }
     return .ok(want)

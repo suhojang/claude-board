@@ -159,6 +159,7 @@ struct PurgeRow: Row {
     var draft = false
     var exists = true
     var records = true
+    var branches = false
     let want: String     // "ok" / "gone" / 까닭
 }
 private let purgeRows: [PurgeRow] = [
@@ -173,6 +174,9 @@ private let purgeRows: [PurgeRow] = [
     .init(note: "합치기 기다림(2차 낱말: 합치기·승격 → 합치기·결과 리뷰)", merge: true, want: "합치기가 남았습니다. 합치기가 이 실행 폴더의 기록을 쓰므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다"),
     .init(note: "따로 작업 트리가 남음(2차 낱말: 자율주행 작업 폴더·결과 리뷰)", worktree: true,
           want: "자율주행 작업 폴더(~/.claude-board/worktrees/20261030-0100-zz-todo)가 남아 있습니다. 결과 리뷰에서 버리거나 합친 뒤에 지웁니다"),
+    .init(note: "2차 최종 검토: 원래 폴더 모드로 커밋 없이 끝나 버리지 않은 가지가 남음(작업 폴더가 없어 위 줄로 막히지 않던 틈)", branches: true,
+          want: "이 실행의 가지가 남아 있습니다(커밋 없이 끝나 합칠 것은 없음). 지우면 보드에서 가지를 버릴 수 없으므로 결과 리뷰에서 버린 뒤에 지웁니다"),
+    .init(note: "가지가 남았어도 이미 지운 것은 gone", exists: false, branches: true, want: "gone"),
     .init(note: "출발 준비가 이어 가는 중(2차 낱말: 단위 → 할 일)", draft: true, want: "출발 준비가 이 실행을 이어 가는 중입니다(남은 할 일의 정의를 이 실행 폴더에서 읽습니다)"),
     .init(note: "기록의 실행 폴더가 뿌리 밖(옛 자리에서 옮겨 담은 실행)", runDir: "/Users/u/.claude/notifier/autopilot/runs/20261030-0100-zz-todo",
           want: "실행 폴더가 이 보드의 자율주행 뿌리 밖(/Users/u/.claude/notifier/autopilot/runs/20261030-0100-zz-todo)이라 보드에서 지우지 않습니다"),
@@ -182,7 +186,8 @@ private let purgeRows: [PurgeRow] = [
 ]
 
 private func input(_ r: PurgeRow) -> APPurgeInput {
-    APPurgeInput(run: r.run, root: "/R/autopilot", runDir: r.runDir, state: r.state, wrapped: r.wrapped, mergeWaiting: r.merge, worktreeLeft: r.worktree, inDraft: r.draft, exists: r.exists, inRecords: r.records)
+    APPurgeInput(run: r.run, root: "/R/autopilot", runDir: r.runDir, state: r.state, wrapped: r.wrapped, mergeWaiting: r.merge, worktreeLeft: r.worktree, inDraft: r.draft, exists: r.exists, inRecords: r.records,
+                 branchesLeft: r.branches)
 }
 
 private final class FakeRaw: APRawFiles, @unchecked Sendable {
