@@ -2095,7 +2095,7 @@ struct APRunningScreen: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("ap-takeover")
+        .accessibilityIdentifier("ap-takeover-box")   // ⋯ 줄의 직접 하기 단추(ap-takeover)와 겹치지 않게(디버거 10 고침)
     }
 
     private func giveCard(_ run: APRun, _ c: APGivebackCard, can: Bool) -> some View {
