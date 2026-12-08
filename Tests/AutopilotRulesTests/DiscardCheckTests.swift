@@ -125,3 +125,34 @@ private let ignoredRows: [(String, APGitRead, APIgnored?)] = [
         #expect(apIgnoredNote(APIgnored(files: 2, dirs: 1)) == "무시하는 파일·폴더 3개(.gitignore 에 든 .env·node_modules 등)도 함께 지워집니다.")
     }
 }
+
+// 끝난 뒤 앞으로만 간 가지(3.4.1 합칠 때 목록 8, 디버거 91c7dfc 재현 8): 같음·앞으로만 감(손 커밋)·다시 만들어짐을 가르고, 앞으로만 간 가지는
+// 사람이 지금 머리를 받아들였을 때만 엔진이 움직인다
+private let driftRows: [(String, String?, String, Bool?, APBranchDrift)] = [
+    ("끝 머리와 같음", a, a, nil, .same),
+    ("끝 머리가 지금 머리의 조상(손 커밋)", a, b, true, .ahead),
+    ("끝 머리가 조상이 아님(다시 만들어짐·되감김)", a, c, false, .rewritten),
+    ("조상인지 모름(시간 상한·git 실패) → 닫힌 쪽", a, b, nil, .rewritten),
+    ("끝 머리 기록 없음 → 닫힌 쪽", nil, b, true, .rewritten),
+    ("끝 머리가 빈 글 → 닫힌 쪽", "", b, true, .rewritten),
+]
+
+@Suite("자율주행 끝난 뒤 앞으로만 간 가지") struct BranchDriftTests {
+    @Test("같음·앞으로만 감·다시 만들어짐", arguments: driftRows.indices)
+    func 가르기(_ i: Int) {
+        let (note, end, now, anc, want) = driftRows[i]
+        var asked = false
+        let got = apBranchDrift(end: end, now: now) { asked = true; return anc }
+        #expect(got == want, "\(note)")
+        if end == now { #expect(!asked, "같으면 조상을 묻지 않음") }
+    }
+
+    @Test("엔진이 움직이는가: 같음, 또는 앞으로만 갔고 받아들인 머리가 지금 머리일 때만")
+    func 움직임() {
+        #expect(apBranchMoves(.same, now: a, accepted: nil))
+        #expect(!apBranchMoves(.ahead, now: b, accepted: nil))
+        #expect(apBranchMoves(.ahead, now: b, accepted: b))
+        #expect(!apBranchMoves(.ahead, now: c, accepted: b), "받아들인 뒤 머리가 또 바뀜")
+        #expect(!apBranchMoves(.rewritten, now: c, accepted: c), "다시 만들어진 가지는 받아들여도 움직이지 않음")
+    }
+}

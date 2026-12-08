@@ -297,6 +297,21 @@ public func apDiscardRows(source: String, repo: String, branch: String, fate: AP
 // 지금 status(추적하지 않는 파일 포함)·HEAD 를 다시 읽어 이 규칙으로 견준다. 다르거나 모르면 아무것도 지우지 않는다.
 // 넘긴 값이 없으면(seen nil: 손 명령·옛 보드) 전처럼 지운다 — 보드는 늘 넘긴다
 
+// 실행이 끝난 뒤 그 실행의 스토리·작업 가지 머리가 바뀐 꼴(3.4.1 합칠 때 목록 8, 디버거 91c7dfc 재현 8). 끝 머리(branches.end·스토리 head)와 지금 머리가
+// 같으면 same, 끝 머리가 지금 머리의 조상이면 끝난 뒤 앞으로만 간 가지(사람이 손 커밋을 더함) ahead, 아니면(다시 만들어짐·되감김·끝 머리 기록 없음·
+// 조상인지 모름) rewritten. 엔진은 same 만 이 실행의 가지로 움직였고, ahead 를 rewritten 처럼 "다시 만들어진 것"이라 불러 이어 간 실행이 없으면
+// 정리할 자리가 없었다 — 이제 ahead 는 사람이 지금 머리를 보고 받아들이면(accepted == 지금 머리) 손 커밋까지 이 실행의 가지로 움직인다
+public enum APBranchDrift: Equatable, Sendable { case same, ahead, rewritten }
+public func apBranchDrift(end: String?, now: String, endIsAncestor: () -> Bool?) -> APBranchDrift {
+    guard let end, !end.isEmpty else { return .rewritten }
+    if end == now { return .same }
+    return endIsAncestor() == true ? .ahead : .rewritten
+}
+// 엔진이 이 실행의 가지로 움직이는가: same, 또는 ahead 이고 부르는 쪽이 본 머리(finish --accept-ahead <저장소> <가지> <sha>)가 지금 머리와 같을 때
+public func apBranchMoves(_ drift: APBranchDrift, now: String, accepted: String?) -> Bool {
+    drift == .same || (drift == .ahead && accepted == now)
+}
+
 // 저장소 하나의 가지 하나
 public struct APRefKey: Hashable, Sendable {
     public let repo: String

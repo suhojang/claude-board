@@ -8299,7 +8299,13 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     @Published private(set) var spans: [String: APMergePlan] = [:]     // "all|<저장소>" 출발 머리...자율주행 가지, "task|<가지>" 스토리 가지...작업 가지
     @Published private(set) var existing: [String: Set<String>] = [:]  // 저장소 → 지금 있는 가지
     @Published private(set) var contained: Set<String> = []            // 마지막 자율주행 단계의 가지(live)에 다 들어간 가지("<저장소>|<가지>")
-    @Published private(set) var foreign: Set<String> = []              // 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 바뀐 스토리·작업 가지("<저장소>|<가지>")
+    // 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 되감긴 스토리·작업 가지("<저장소>|<가지>", 규칙 apBranchDrift rewritten)
+    @Published private(set) var rewritten: Set<String> = []
+    // 3.4.1 합칠 때(목록 8): 끝난 뒤 손 커밋으로 앞으로만 간 가지(apBranchDrift ahead) → 지금 머리·끝 뒤 커밋 수, 사람이 받아들인 머리(accepted)
+    @Published private(set) var ahead: [String: (head: String, commits: Int)] = [:]
+    @Published private(set) var accepted: [String: String] = [:]
+    // 엔진이 이 실행의 가지로 움직이지 않는 것: 다시 만들어진 가지와 아직 받아들이지 않은(또는 받아들인 뒤 머리가 또 바뀐) 앞으로만 간 가지
+    var foreign: Set<String> { rewritten.union(ahead.filter { accepted[$0.key] != $0.value.head }.map(\.key)) }
     @Published private(set) var live: [String: APSourceLive] = [:]     // 합칠 쪽 → 지금 git 으로 센 커밋·작업 폴더 status(2차 최종 검토 B1, 규칙 apSourceEmptyNow)
     @Published private(set) var reading = false
     @Published private(set) var liveReading = false                    // 합칠 쪽 지금 값(live)을 읽는 중 — 그동안 합칠 것 없음은 모름(2차 최종 검토 2 N1)
@@ -8346,7 +8352,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         }
         if runDir != dir {
             plans = [:]; spans = [:]; existing = [:]; contained = []; trees = [:]; live = [:]; liveLate = false; result = nil; confirm = nil; openDiff = []; picked = [:]; patches = [:]
-            heads = [:]; discardNote = [:]; discardSeen = [:]; pendingDiscard = nil; discardChecking = nil
+            accepted = [:]; heads = [:]; discardNote = [:]; discardSeen = [:]; pendingDiscard = nil; discardChecking = nil
         }
         dir = runDir
         self.fromStart = fromStart
@@ -8589,8 +8595,10 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         if let k = st.story, let s = m.stories.first(where: { $0.key == k }) {
             let bad = s.made.filter { foreign.contains($0.repo + "|" + $0.branch) }
             if !bad.isEmpty {
+                let onlyAhead = bad.allSatisfy { ahead[$0.repo + "|" + $0.branch] != nil }
                 return (s.many ? bad.map(\.name).joined(separator: "·") + " 의 " : "")
-                    + "스토리 가지 \(s.branch) 는 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 바뀌어(이어 간 실행 등) 이 실행에서는 합치지 않습니다"
+                    + (onlyAhead ? "스토리 가지 \(s.branch) 에 이 실행이 끝난 뒤 손 커밋이 더해졌습니다. 아래 \"손 커밋까지 이 실행의 가지로 보기\" 를 누르면 손 커밋까지 함께 합칩니다"
+                       : "스토리 가지 \(s.branch) 는 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 되감겨(이어 간 실행 등) 이 실행에서는 합치지 않습니다")
             }
         }
         return nil
@@ -8679,8 +8687,27 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         guard lockReason(st) == nil else { return }
         var args = ["finish", dir]
         if st.promote { args += ["promote", st.from, "--into", st.into] }
-        else { args += ["merge", "--into", st.into] + (st.story.map { ["--story", $0] } ?? []) }
+        else { args += ["merge", "--into", st.into] + (st.story.map { ["--story", $0] } ?? []) + acceptArgs(st.story) }
         engine(args, what: "\(st.into) ← \(st.from)")
+    }
+    // 앞으로만 간 가지를 손 커밋까지 이 실행의 가지로 받아들이기(3.4.1 합칠 때 목록 8) — 그 스토리의 가지마다 지금 머리를 적어 두고, 엔진을 부를 때
+    // --accept-ahead 로 넘긴다(엔진은 지금 머리가 그 sha 이고 끝 머리가 그 조상일 때만 움직임). 머리가 또 바뀌면 받아들인 것이 풀린다(foreign)
+    func acceptAhead(_ story: String, _ on: Bool) {
+        guard let s = v?.stories.first(where: { $0.key == story }) else { return }
+        for p in s.pairs { let k = p.repo + "|" + p.branch; if let a = ahead[k] { accepted[k] = on ? a.head : nil } }
+        discardSeen["story:" + story] = nil
+    }
+    func aheadOf(_ s: APMergeStory) -> [(repo: String, branch: String, commits: Int, taken: Bool)] {
+        s.pairs.compactMap { p in ahead[p.repo + "|" + p.branch].map { (p.repo, p.branch, $0.commits, accepted[p.repo + "|" + p.branch] == $0.head) } }
+    }
+    private func acceptArgs(_ story: String?) -> [String] {
+        guard let k = story, let s = v?.stories.first(where: { $0.key == k }) else { return [] }
+        var a: [String] = []
+        for p in s.pairs {
+            let key = p.repo + "|" + p.branch
+            if let x = ahead[key], accepted[key] == x.head { a += ["--accept-ahead", p.repo, p.branch, x.head] }
+        }
+        return a
     }
     // 버리기(2차 디버거 다시 재현 N1) — 확인 상자를 열 때 지금 값을 다시 읽고(읽는 동안 지우기 잠금), 지우기를 누르면 한 번 더 읽어 보인 값과 같을 때만
     // 엔진을 부르며 그 값을 넘긴다. 엔진은 지우기 직전에 다시 견주고 다르면 아무것도 지우지 않는다(규칙 apDiscardCheck, 까닭은 엔진 글 그대로 결과 상자에)
@@ -8774,7 +8801,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     }
     // 엔진 finish discard 인자 한 묶음(3.4.1 합칠 때 목록 1): 3.4.1 의 --tree keep|remove 와 2차의 --expect-seen·--expect-head·--expect-clean·--expect-ignored
     private func runDiscard(_ story: String?, _ s: APDiscardShown, gone: Bool) {
-        var args = ["finish", dir, "discard"] + (story.map { ["--story", $0] } ?? []) + (s.tree.map { ["--tree", $0] } ?? []) + ["--expect-seen"]
+        var args = ["finish", dir, "discard"] + (story.map { ["--story", $0] } ?? []) + acceptArgs(story) + (s.tree.map { ["--tree", $0] } ?? []) + ["--expect-seen"]
         for (k, h) in s.heads.sorted(by: { ($0.key.repo, $0.key.branch) < ($1.key.repo, $1.key.branch) }) { args += ["--expect-head", k.repo, k.branch, h] }
         if gone || s.dirty == false { args.append("--expect-clean") }
         if let n = s.ignored { args += ["--expect-ignored", String(n)] }
@@ -8810,7 +8837,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         }
     }
     func cleanup(_ story: String, unmerged: Bool) {
-        engine(["finish", dir, "cleanup", "--story", story] + (unmerged ? ["--unmerged"] : []),
+        engine(["finish", dir, "cleanup", "--story", story] + (unmerged ? ["--unmerged"] : []) + acceptArgs(story),
                what: unmerged ? "스토리 \(story) 의 합치지 못한 작업 가지까지 지우기" : "스토리 \(story) 의 합친 가지 지우기")
     }
     private func engine(_ args: [String], what: String) {
@@ -8840,11 +8867,11 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
         let g = gen, steps = allSteps(m), lastAuto = m.lastAuto
         reading = true; liveReading = true; liveLate = false
         // 앞 읽기 값(앞 실행이나 엔진이 한 일 전의 가지)을 그대로 보이지 않게 비운다(5-3b ⑦) — 읽는 동안 단계·저장소 줄·지우기 글은 "읽는 중"
-        plans = [:]; spans = [:]; existing = [:]; contained = []; foreign = []; trees = [:]; live = [:]; heads = [:]
+        plans = [:]; spans = [:]; existing = [:]; contained = []; rewritten = []; ahead = [:]; trees = [:]; live = [:]; heads = [:]
         let gitRec = m.gitRec, runWorktree = m.runWorktree, d = dir, liveQueue = liveQueue
         queue.async {
             var plans: [String: APMergePlan] = [:], spans: [String: APMergePlan] = [:], have: [String: Set<String>] = [:], contained = Set<String>()
-            var lists: [String: String] = [:], heads: [String: [String: String]] = [:], foreign = Set<String>()
+            var lists: [String: String] = [:], heads: [String: [String: String]] = [:], foreign = Set<String>(), ahead: [String: (head: String, commits: Int)] = [:]
             // 받는 가지가 걸린 작업 트리(3.4.1 합치기 받는 가지 확인 보강, 규칙 apIntoCheckout): 그 자리는 출발 준비와 같은 git 자리 확인을 지난 때만
             // 확인이 준 고정 env 로 읽고, 아니면 모름(합치기 잠금). (저장소, 받는 가지)마다 한 번
             var intoMemo: [String: APIntoCheckout] = [:]
@@ -8884,12 +8911,25 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
                 // worktree list 는 공통 보호로만(작업 트리 자리를 GIT_DIR 로 박지 않는다). -z: 경로를 그대로 한 줄로, 제한 시간(잠금 까닭 파일이 FIFO 여도 끝나게, 3.4.1)
                 if let l = apGitReadText(apGitTimed(["worktree", "list", "--porcelain", "-z"], r)) { lists[r] = l }
             }
-            // 엔진 finish 와 같은 기준: 실행 끝의 머리와 지금 머리가 다르면 이 실행의 가지가 아니다
+            // 엔진 finish 와 같은 기준(규칙 apBranchDrift): 실행 끝의 머리와 지금 머리가 같으면 이 실행의 가지, 끝 머리가 지금 머리의 조상이면 끝난 뒤
+            // 손 커밋으로 앞으로만 간 가지(사람이 받아들이면 엔진이 손 커밋까지 움직임, 3.4.1 합칠 때 목록 8), 아니면 다시 만들어졌거나 되감긴 가지.
+            // 조상인지 읽지 못하면(시간 상한 등) 다시 만들어진 쪽으로(엔진이 움직이지 않는 닫힌 쪽)
             for s in m.stories {
                 for (r, b) in s.pairs {
                     guard let h = heads[r]?[b] else { continue }
                     let want = m.endHeads[r]?[b] ?? (b == s.storyBranch(r) ? m.storyHeads[s.key + "|" + r] : nil)
-                    if want != h { foreign.insert(r + "|" + b) }
+                    let g = APSheetGit(r, env: gitPin(r))
+                    let drift = apBranchDrift(end: want, now: h) {
+                        guard let w = want else { return nil }
+                        let c = g.run(["merge-base", "--is-ancestor", w, h]).code
+                        return c == 0 ? true : c == 1 ? false : nil
+                    }
+                    switch drift {
+                    case .same: break
+                    case .ahead: ahead[r + "|" + b] = (h, want.map { g.count("\($0)..\(h)") } ?? 0)
+                    case .rewritten: foreign.insert(r + "|" + b)
+                    }
+                    if g.late { late = true }
                 }
             }
             for st in steps {
@@ -8938,7 +8978,7 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard self.gen == g else { return }
-                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.foreign = foreign; self.trees = trees
+                    self.plans = plans; self.spans = spans; self.existing = have; self.contained = contained; self.rewritten = foreign; self.ahead = ahead; self.trees = trees
                     self.heads = heads; self.pins = pin
                     self.sheetLate = late || plans.values.contains { $0.unread } || spans.values.contains { $0.unread }
                     if var vv = self.v { vv.gitBlocked = blocked; self.v = vv }
@@ -9104,10 +9144,15 @@ struct APRepoPlan: Identifiable { let repo: String; let plan: APMergePlan?; var 
     }
     // 바뀐 파일 범위(a...b) — 커밋 수와 파일마다 더한 줄·뺀 줄
     nonisolated static func span(_ r: String, _ a: String, _ b: String, env: [String] = []) -> APMergePlan {
-        var p = APMergePlan()
         let g = APSheetGit(r, env: env)
-        defer { if g.late { p.unread = true } }
-        guard let bh = head(g, b) else { p.state = g.late ? "error" : "nosrc"; return p }
+        var p = spanRead(g, a, b)
+        // 시간 상한을 넘은 읽기가 있으면 값을 믿지 않는다(plan 과 같은 꼴 — defer 는 return 이 값을 복사한 뒤 돌아 표지가 빠지므로 쓰지 않는다)
+        if g.late { p.unread = true; p.state = "error"; p.error = apSheetLateText }
+        return p
+    }
+    nonisolated private static func spanRead(_ g: APSheetGit, _ a: String, _ b: String) -> APMergePlan {
+        var p = APMergePlan()
+        guard let bh = head(g, b) else { p.state = "nosrc"; return p }
         let ah = head(g, a) ?? a
         p.state = "span"; p.a = ah; p.b = bh
         p.commits = g.count("\(ah)..\(bh)")
@@ -10290,8 +10335,10 @@ struct APMergeSheet: View {
                 // 엔진 why 는 엔진 낱말("미통과")이라 화면 낱말로 바꾼 뒤 꼬리표와 견준다(2차 검토 S2)
                 let why = apScreenWords(t.why, keep: [t.title])
                 apNote("\(t.branch) · 커밋 \(p?.commits ?? 0)" + (why.isEmpty || why == apUnitLabel(t.status) ? "" : " · " + why))
+            } else if other, let a = m.ahead[t.repo + "|" + t.branch] {
+                apNote("\(t.branch) · 이 실행이 끝난 뒤 손 커밋 \(a.commits)개가 더해진 가지(받아들이기 전에는 움직이지 않음)")
             } else if other {
-                apNote("\(t.branch) · 이 실행이 끝난 뒤 같은 이름으로 다시 만들어진 가지(이 실행에서 움직이지 않음)")
+                apNote("\(t.branch) · 이 실행이 끝난 뒤 같은 이름으로 다시 만들어졌거나 되감긴 가지(이 실행에서 움직이지 않음)")
             } else {
                 apNote(t.branch.isEmpty ? "가지 없음" : "\(t.branch) · 지웠음")
             }
@@ -10312,9 +10359,29 @@ struct APMergeSheet: View {
         let label = { (p: (repo: String, branch: String)) in s.many ? "\((p.repo as NSString).lastPathComponent) \(p.branch)" : p.branch }
         let isStory = { (p: (repo: String, branch: String)) in p.branch == s.storyBranch(p.repo) }
         let mine = pairs.filter { m.existing[$0.repo]?.contains($0.branch) == true && (v.made[$0.repo] ?? []).contains($0.branch) && !m.foreign.contains($0.repo + "|" + $0.branch) }
-        let others = pairs.filter { m.foreign.contains($0.repo + "|" + $0.branch) }
+        let others = pairs.filter { m.rewritten.contains($0.repo + "|" + $0.branch) }
         if !others.isEmpty {
-            apNote("같은 이름의 가지 \(others.count)개(\(others.map(label).joined(separator: ", ")))는 이 실행이 끝난 뒤 다시 만들어진 것이라 이 실행에서 움직이지 않습니다. 이어 간 실행의 결과 리뷰에서 다룹니다.", APColor.limit)
+            apNote("같은 이름의 가지 \(others.count)개(\(others.map(label).joined(separator: ", ")))는 이 실행이 끝난 뒤 다시 만들어졌거나 되감긴 것이라 이 실행에서 움직이지 않습니다. "
+                   + "이어 간 실행이 만든 가지면 그 실행의 결과 리뷰에서, 아니면 보드 탭에서 그 저장소를 열어 직접 정리합니다.", APColor.limit)
+                .accessibilityIdentifier("ap-merge-rewritten-\(s.key)")
+        }
+        // 3.4.1 합칠 때(목록 8): 끝난 뒤 손 커밋으로 앞으로만 간 가지 — "다시 만들어진 것"과 따로 부르고, 손 커밋까지 이 실행의 가지로 받아들여
+        // 합치거나 버리는 길을 이 결과 리뷰에서 준다(엔진 --accept-ahead). 받아들인 뒤 머리가 또 바뀌면 풀린다
+        let forward = m.aheadOf(s)
+        if !forward.isEmpty, !v.discarded.contains(source) {
+            let taken = forward.allSatisfy(\.taken)
+            let names = forward.map { label(($0.repo, $0.branch)) + " 손 커밋 \($0.commits)개" }.joined(separator: ", ")
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                APButton(title: taken ? "받아들이기 취소" : "손 커밋까지 이 실행의 가지로 보기", icon: taken ? "arrow.uturn.backward" : "checkmark.circle",
+                         enabled: m.busy == nil && !m.reading && m.discardChecking == nil,
+                         help: taken ? "손 커밋이 더해진 가지를 다시 이 실행에서 움직이지 않는 것으로 둡니다"
+                             : "이 실행이 끝난 뒤 손 커밋이 더해진 가지를 지금 머리 그대로 이 실행의 가지로 봅니다. 합치면 손 커밋까지 함께 들어가고, 버리면 손 커밋도 함께 사라집니다",
+                         axid: taken ? "ap-merge-ahead-undo-\(s.key)" : "ap-merge-ahead-\(s.key)") { m.acceptAhead(s.key, !taken) }
+                apNote(taken ? "손 커밋까지 이 실행의 가지로 봅니다(\(names)). 합치기·버리기에 손 커밋이 함께 들어갑니다."
+                             : "이 실행이 끝난 뒤 손 커밋이 더해진 가지가 있습니다(\(names)). 받아들이기 전에는 엔진이 이 가지를 움직이지 않습니다.",
+                       taken ? .secondary : APColor.limit)
+            }
+            .accessibilityIdentifier("ap-merge-ahead-box-\(s.key)")
         }
         let mergedLeft = mine.filter { m.contained.contains($0.repo + "|" + $0.branch) }
         let unmergedLeft = mine.filter { !m.contained.contains($0.repo + "|" + $0.branch) && !isStory($0) }

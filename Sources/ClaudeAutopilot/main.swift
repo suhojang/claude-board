@@ -17,7 +17,7 @@
 //                                                                   도는 엔진은 단위 판정 뒤·건너뛴 뒤·끝 정리 때 같은 틀(AutopilotRules)로 스스로 그린다
 //        claude-autopilot outbox <실행 폴더> list|post|skip|later|unskip [<글 id>…|--all]   올릴 글(4단계 ⑩-1, 보드 검수 화면이 부름)
 //        claude-autopilot connection check <연결 id> [--dev]          설정 › 연결의 연결 확인(읽기 요청 하나)
-//        claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>] | promote <가지> --into <가지> | discard [--story <키>] [--tree keep|remove] [--expect-seen] [--expect-head <저장소> <가지> <sha>]… [--expect-clean] [--expect-ignored <n>]
+//        claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키> [--accept-ahead <저장소> <가지> <sha>]…] | promote <가지> --into <가지> | discard [--story <키>] [--tree keep|remove] [--expect-seen] [--expect-head <저장소> <가지> <sha>]… [--expect-clean] [--expect-ignored <n>]
 //                                            | cleanup --story <키> [--unmerged]
 //                                                                   끝난 실행의 가지 승격과 합친 가지 지우기(사람이 부른다. 엔진이 스스로 부르지 않는다).
 //                                                                   --story 는 그 스토리가 가지를 만든 모든 저장소에 대해 먼저 다 보고 한다.
@@ -5022,7 +5022,7 @@ func usage() -> Never {
              같을 때만 판정 놓침(revert)으로 남긴다. 되돌림을 다시 되돌렸으면 열린 줄을 거둔다. 출발 준비의 misses 와 start 도 같은 훑기를 한다
            claude-autopilot report <실행 폴더> [--out <파일>|-]
              보고서 다시 그리기(모델 0): 실행 폴더의 report.html·units/<n>/report.html. --out 이면 실행 보고서 하나만 그 파일에(- 는 표준 출력)
-           claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키>]
+           claude-autopilot finish <실행 폴더> merge --into <가지> [--story <키> [--accept-ahead <저장소> <가지> <sha>]…]
            claude-autopilot finish <실행 폴더> promote <가지> --into <가지>
            claude-autopilot finish <실행 폴더> discard [--story <키>] [--tree keep|remove] [--expect-seen] [--expect-head <저장소> <가지> <sha>]… [--expect-clean] [--expect-ignored <n>]
            claude-autopilot finish <실행 폴더> cleanup --story <키> [--unmerged]
@@ -6544,6 +6544,15 @@ func cmdFinish(_ args: [String]) -> Never {
         let v = rest[i + 1]; rest.removeSubrange(i...(i + 1)); return v
     }
     let into = opt("--into"), storyKey = opt("--story")
+    // --accept-ahead <저장소> <가지> <sha>(여러 번, 3.4.1 합칠 때 목록 8): 실행이 끝난 뒤 손 커밋이 더해진(앞으로만 간) 스토리·작업 가지를 사람이 그 머리로
+    // 보고 이 실행의 가지로 받아들였다 — 지금 머리가 그 sha 이고 끝 머리가 그 조상일 때만 merge·discard·cleanup 이 손 커밋까지 함께 움직인다
+    var acceptAhead: [APRefKey: String] = [:]
+    while let i = rest.firstIndex(of: "--accept-ahead") {
+        guard i + 3 < rest.count, !rest[i + 1].isEmpty, !rest[i + 2].isEmpty,
+              rest[i + 3].range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else { usage() }
+        acceptAhead[APRefKey(repo: rest[i + 1], branch: rest[i + 2])] = rest[i + 3]
+        rest.removeSubrange(i...(i + 3))
+    }
     // discard 의 --tree keep|remove(3.4.1): 보드가 확인 글에 적은 작업 트리 판정. 엔진이 지금 정한 판정과 다르면 아무것도 바꾸지 않는다
     let treeFlag = opt("--tree")
     if let t = treeFlag, t != "keep", t != "remove" { usage() }
@@ -6628,11 +6637,14 @@ func cmdFinish(_ args: [String]) -> Never {
     // Jira 스토리·작업 가지가 아직 이 실행의 것인가 — 이어 가기는 같은 키로 같은 이름의 가지를 다시 만든다. 실행 끝에 남긴 가지 머리(branches.end,
     // 스토리 가지는 그 저장소의 stories.<키>.repos.<저장소>.head 도)와 지금 머리가 같을 때만 이 실행의 가지로 보고 움직인다(엔진은 이 실행이 만든 가지만 움직인다)
     let endHeads = b["end"] as? [String: Any] ?? [:]
+    // 3.4.1 합칠 때(목록 8): 끝난 뒤 앞으로만 간 가지(손 커밋)는 부르는 쪽이 지금 머리를 --accept-ahead 로 넘겼을 때만 이 실행의 가지(규칙 apBranchMoves)
     func ours(_ r: String, _ x: String) -> Bool {
         guard let h = headOf(r, "refs/heads/" + x) else { return false }
-        if let e = (endHeads[r] as? [String: Any])?[x] as? String { return e == h }
-        if let e = storyEntries[r], x == e["branch"] as? String, let sh = e["head"] as? String { return sh == h }
-        return false
+        var end: String?
+        if let e = (endHeads[r] as? [String: Any])?[x] as? String { end = e }
+        else if let e = storyEntries[r], x == e["branch"] as? String, let sh = e["head"] as? String { end = sh }
+        let drift = apBranchDrift(end: end, now: h) { end.map { isAncestor(r, $0, h) } }
+        return apBranchMoves(drift, now: h, accepted: acceptAhead[APRefKey(repo: r, branch: x)])
     }
     // 스토리 작업의 작업 가지와 그 저장소(작업 폴더가 든 저장소)
     func taskBranches(_ k: String) -> [(repo: String, branch: String)] {
