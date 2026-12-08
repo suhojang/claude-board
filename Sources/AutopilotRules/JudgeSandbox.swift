@@ -84,9 +84,12 @@ public func apJudgeGitPlaces(work: String, gitDir: String, commonDir: String?) -
     return (write, deny)
 }
 
-// 막은 자리의 조상 가운데 쓰기 범위 안인 것(그 범위 뿌리 포함, 아직 없는 자리도, 3.4.1 판정 샌드박스 쓰기 범위 좁힘). 쓰기 막기는 그 경로 아래에만
-// 걸리므로, 막은 자리를 품은 폴더 자체(.git·.claude·하위 폴더·쓰기 범위 뿌리)에 정확히 그 경로만 모든 쓰기를 막는다(apJudgeProfile) — 이름 바꾸기·
-// 옮기기·지우기와, 없는 자리에 다른 폴더를 옮겨 오기·새로 만들기. 그 안의 다른 파일 쓰기(커밋 등)는 그 경로가 아니라 그대로 된다. 글롭 조각(*)은 그대로 둔다
+// 막은 자리의 조상 가운데 쓰기 범위 안인 것(그 범위 뿌리 포함, 아직 없는 자리도, 3.4.1 판정 샌드박스 쓰기 범위 좁힘). 이 폴더들은 정확히 그 경로만
+// 만들기·지우기(이름 바꾸기·옮기기 포함)를 막는다(apJudgeProfile, file-write-create·file-write-unlink). 그 폴더 자체의 시각·확장 속성·권한 쓰기는 두어
+// 뿌리에 폴더 내용을 통째로 복사하는 판정(cp -R·rsync -a 등)이 되고, 그 안의 다른 파일 쓰기(커밋 등)도 그 경로가 아니라 그대로 된다. 글롭 조각(*)은 그대로 둔다
+// 그 잠금이 막는 Seatbelt 연산: 만들기·지우기만(이름 바꾸기·옮기기·바꿔치기·옮겨 오기·바로 가기·하드 링크·복제는 이 둘에 걸림, 2026-12-08 sandbox-exec 실측).
+// 시각·확장 속성·권한·표지 쓰기(file-write-times·xattr·mode·flags)는 막지 않는다
+public let apJudgeLockOps = ["file-write-create", "file-write-unlink"]
 public func apJudgeAncestorLocks(write: [String], denyWrite: [String]) -> [String] {
     func trim(_ p: String) -> String { var x = p; while x.count > 1, x.hasSuffix("/") { x.removeLast() }; return x }
     let roots = write.map(trim)
@@ -185,7 +188,7 @@ public func apJudgeProfile(_ s: APJudgeSandbox) -> (text: String, skipped: [Stri
         guard let f = apSBPLLiteral(p) else { skipped.append(p); return nil }
         return f
     }
-    if let r = rule("deny file-write*", locks) { lines.append(";; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게"); lines.append(r) }
+    if let r = rule("deny " + apJudgeLockOps.joined(separator: " "), locks) { lines.append(";; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게"); lines.append(r) }
     lines.append(";; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)")
     lines.append(rule("deny file-write*", apJudgeHarnessPatterns.map { "(regex #\"" + $0 + "\")" })!)
     if let r = rule("allow file-write*", filters([s.evidence])) { lines.append(";; 이번 증거 폴더(뒤 규칙이 이긴다)"); lines.append(r) }

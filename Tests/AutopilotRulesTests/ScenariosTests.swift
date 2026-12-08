@@ -296,7 +296,7 @@ private let interpreterRows: [InterpreterRow] = [
           (subpath "/W/repo/.git/hooks")
           (subpath "/W/repo/s/a.sh"))
         ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
-        (deny file-write*
+        (deny file-write-create file-write-unlink
           (literal "/W/repo")
           (literal "/W/repo/.git")
           (literal "/W/repo/s"))
@@ -371,7 +371,7 @@ private let interpreterRows: [InterpreterRow] = [
           (subpath "/W/repo/.git/HEAD")
           (subpath "/W/repo/.git/worktrees"))
         ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
-        (deny file-write*
+        (deny file-write-create file-write-unlink
           (literal "/W/repo")
           (literal "/W/repo/.claude")
           (literal "/W/repo/.git")
@@ -450,6 +450,30 @@ private let interpreterRows: [InterpreterRow] = [
         #expect(apSBPLLiteral("rel") == nil && apSBPLLiteral("/a\"b") == nil)
         // 끝 빗금은 떼고 같은 자리는 한 번
         #expect(apJudgeAncestorLocks(write: ["/W/repo/"], denyWrite: ["/W/repo/.git/config/", "/W/repo/.git/hooks"]) == ["/W/repo", "/W/repo/.git"])
+    }
+
+    // 조상 잠금이 막는 연산(3.4.1 리뷰 2차 고침): 판정이 하는 일마다 Seatbelt 가 보는 연산과 잠금에 걸리는가(2026-12-08 실제 프로필 sandbox-exec 실측,
+    // 원래 작업 트리 모드. 잠금 줄을 빼면 옮기기 줄이 다시 되고, file-write* 로 걸면 복사 줄이 실패했다)
+    static let lockOpRows: [(what: String, ops: [String], blocked: Bool)] = [
+        ("뿌리에 통째 복사(cp -R src/. .·cp -Rp·rsync -a·copytree dirs_exist_ok): 뿌리 시각", ["file-write-times"], false),
+        ("뿌리에 통째 복사: 뿌리 확장 속성", ["file-write-xattr"], false),
+        ("touch . · 뿌리·.git 권한(chmod)", ["file-write-times", "file-write-mode"], false),
+        ("뿌리·.git 표지(chflags)", ["file-write-flags"], false),
+        ("잠근 폴더 이름 바꾸기·옮기기(mv .git·뿌리 → 임시, RENAME_EXCL)", ["file-write-unlink", "file-write-create"], true),
+        ("잠근 폴더 바꿔치기(RENAME_SWAP·renameatx_np)", ["file-write-unlink", "file-write-create"], true),
+        ("잠근 폴더 지우기(rmdir)", ["file-write-unlink"], true),
+        ("없는 잠금 자리에 폴더·파일·FIFO·바로 가기·하드 링크·복제 만들기", ["file-write-create"], true),
+        ("없는 잠금 자리로 옮겨 오기(임시 폴더·작업 폴더 안 폴더)", ["file-write-create"], true),
+    ]
+    @Test("조상 잠금은 만들기·지우기만 막는다(뿌리에 통째 복사하는 판정은 된다, 3.4.1 리뷰 2차)", arguments: lockOpRows)
+    func 조상잠금연산(row: (what: String, ops: [String], blocked: Bool)) {
+        #expect(row.ops.contains { apJudgeLockOps.contains($0) } == row.blocked, "\(row.what)")
+    }
+    @Test("조상 잠금 줄은 file-write* 가 아니라 만들기·지우기 연산으로 프로필에 들어간다")
+    func 조상잠금줄() {
+        let t = apJudgeProfile(APJudgeSandbox(write: ["/W/repo"], denyWrite: ["/W/repo/.git/hooks"], evidence: "/R/e", denyRead: [], socketDirs: [])).text
+        #expect(t.contains("(deny file-write-create file-write-unlink\n  (literal \"/W/repo\")\n  (literal \"/W/repo/.git\"))"))
+        #expect(!t.contains("(deny file-write*\n  (literal"))
     }
 
     @Test("증거 폴더 열기는 쓰기 금지보다 뒤에 온다(뒤 규칙이 이긴다)")

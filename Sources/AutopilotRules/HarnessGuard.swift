@@ -119,16 +119,28 @@ public func apHarnessMarkKeysAmbiguous(_ folders: [String]) -> Bool {
 
 // 유스케이스: 모델 세션을 띄워도 되는가. 기준이 없으면(출발 때 지문이 없는 옛 실행) 보지 않는다. 바뀌었으면 일시정지 까닭 글.
 // sessionOpen: 이 단위의 모델 세션이 이미 열렸는가 — 새 단위 앞(세션 전)이면 이어받을 세션이 없어(규칙 apTakeoverBlock) 글이 재개부터 하는 길을 알린다
-public func apHarnessGuard(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles, sessionOpen: Bool = true) -> String? {
+// 기준과 다른 하네스를 보일 글(앞 셋과 나머지 수). 같으면 nil
+private func apHarnessShown(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles) -> String? {
     guard let base, !folders.isEmpty else { return nil }
     let d = apHarnessDrift(base: base, now: files.scan(folders))
     guard !d.isEmpty else { return nil }
     let word = ["changed": "바뀜", "added": "새로 생김", "removed": "없어짐"]
-    let shown = d.prefix(3).map { "\($0.path) \(word[$0.change] ?? $0.change)" }.joined(separator: ", ") + (d.count > 3 ? " 외 \(d.count - 3)곳" : "")
+    return d.prefix(3).map { "\($0.path) \(word[$0.change] ?? $0.change)" }.joined(separator: ", ") + (d.count > 3 ? " 외 \(d.count - 3)곳" : "")
+}
+public func apHarnessGuard(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles, sessionOpen: Bool = true) -> String? {
+    guard let shown = apHarnessShown(base: base, folders: folders, files: files) else { return nil }
     let head = "보안: 하네스가 출발 때와 달라(\(shown)) 다음 모델 세션을 띄우지 않고 일시정지했습니다. 출발 때 사본(엔진 전용 폴더의 harness)과 견줘 되돌린 뒤 재개하거나, "
     guard sessionOpen else {
         return head + "바꾼 하네스로 이어 가려면 이 단위는 아직 모델 세션이 열리지 않아 지금은 터미널로 이어받을 수 없으니, 되돌린 뒤 재개하고 모델 세션이 열리면 "
             + "터미널로 이어받아 그 안에서 다시 바꾸고 돌려주기에서 하네스 바뀜을 그대로 둡니다(이어받은 동안 바꾼 것만 새 기준이 됩니다). 이 실행을 멈추고 바꾼 하네스로 새로 출발해도 됩니다."
     }
     return head + "바꾼 하네스로 이어 가려면 되돌린 뒤 터미널로 이어받아 그 안에서 다시 바꾸고, 돌려주기에서 하네스 바뀜을 그대로 둡니다(이어받은 동안 바꾼 것만 새 기준이 됩니다)."
+}
+
+// 터미널로 이어받아도 되는가(3.4.1): 보드 탭의 claude --resume 은 자율주행 샌드박스 없이 사람 권한으로 그 하네스(hook 등)를 읽는다. 기준(apHarnessGuard 와
+// 같은 것: 돌려받을 때 받아들인 것, 없으면 출발 때)과 다르면 이어받지 않고 까닭 글. 이어받은 동안 사람이 바꾼 것은 돌려주기 카드가 묻는다(여기서 보지 않음)
+public func apHarnessTakeoverGuard(base: [APHarnessMark]?, folders: [String], files: APHarnessFiles) -> String? {
+    guard let shown = apHarnessShown(base: base, folders: folders, files: files) else { return nil }
+    return "보안: 하네스가 출발 때와 달라(\(shown)) 이어받지 않습니다. 보드 탭의 claude 는 자율주행 샌드박스 없이 그 설정을 읽습니다. "
+        + "출발 때 사본(엔진 전용 폴더의 harness)과 견줘 되돌린 뒤 다시 이어받으세요."
 }

@@ -148,6 +148,18 @@ private let guardRows: [GuardRow] = [
         #expect(before.hasPrefix("보안: 하네스가 출발 때와 달라(CLAUDE.md 바뀜)"))
     }
 
+    @Test("터미널로 이어받기 앞 하네스 확인(3.4.1 리뷰 2차 G1): 같으면 지나가고, 다르면 되돌린 뒤 다시 이어받으라는 까닭")
+    func 이어받기() {
+        let base = [m("CLAUDE.md", "aa/10"), m(".claude/settings.json", "bb/20")]
+        #expect(apHarnessTakeoverGuard(base: base, folders: ["/w/a"], files: FakeHarnessFiles(now: base)) == nil)
+        #expect(apHarnessTakeoverGuard(base: nil, folders: ["/w/a"], files: FakeHarnessFiles(now: [])) == nil)   // 출발 때 지문 없는 옛 실행
+        #expect(apHarnessTakeoverGuard(base: base, folders: [], files: FakeHarnessFiles(now: [])) == nil)
+        let w = apHarnessTakeoverGuard(base: base, folders: ["/w/a"], files: FakeHarnessFiles(now: [m("CLAUDE.md", "aa/10"), m(".claude/settings.json", "zz/21"),
+                                                                                                  m("a/b/c/d/e/.claude/settings.json", "cc/5")])) ?? ""
+        #expect(w.hasPrefix("보안: 하네스가 출발 때와 달라(.claude/settings.json 바뀜, a/b/c/d/e/.claude/settings.json 새로 생김) 이어받지 않습니다."))
+        #expect(w.contains("자율주행 샌드박스 없이") && w.hasSuffix("되돌린 뒤 다시 이어받으세요.") && !w.contains("—"))
+    }
+
     @Test("까닭 글은 세 곳까지와 나머지 수")
     func 글() {
         let base = (1...5).map { m(".claude/rules/r\($0).md", "a/1") }

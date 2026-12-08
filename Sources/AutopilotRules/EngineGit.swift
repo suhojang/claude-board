@@ -21,3 +21,49 @@ public let apEngineGitHardenC = ["-c", "core.fsmonitor=false", "-c", "core.hooks
 public func apEngineGitEnv(inherited: [String: String]) -> [String: String] { apPrepGitEnv(inherited: inherited, extra: apEngineGitHardenEnv) }
 // 사용자 git 신원 읽기(git config --get user.name·user.email, 아무것도 실행하지 않음)는 전역 설정을 읽어야 하므로 물려받은 GIT_* 만 뺀다
 public func apEngineGitIdentityEnv(inherited: [String: String]) -> [String: String] { inherited.filter { !$0.key.hasPrefix("GIT_") } }
+
+// 뿌리 .git 지문(3.4.1, 원래 작업 트리 모드의 받침)에 넣을 것. 사람이 같은 저장소의 다른 작업 트리에서 흔히 하는 일(작업 트리 더하기·치우기,
+// 가지 추적 설정, 원격 더하기)로는 지문이 바뀌지 않아야 한다 — 바뀌면 그 실행 끝까지 터미널로 이어받기가 막힌다(apTakeoverGitBlock).
+// ① 설정 파일(config·config.worktree)은 코드를 부를 수 있는 키만 견준다. key 는 git config --list 꼴(절·키 이름 소문자, 가운데 이름은 그대로)이라
+//    소문자로 본다. 넓게 잡는다(빠뜨리면 받침이 비고, 더 넣으면 드문 거짓 바뀜이 날 뿐이다)
+private let apGitCodeSections: Set<String> = ["filter", "include", "includeif", "alias", "credential", "gpg", "pager", "hook", "mergetool", "difftool",
+                                              "trailer", "browser", "man", "guitool", "tar", "protocol", "uploadpack", "sendemail"]
+private let apGitCodeKeys: Set<String> = ["core.hookspath", "core.fsmonitor", "core.fsmonitorhookversion", "core.sshcommand", "core.pager", "core.editor",
+                                          "core.askpass", "core.gitproxy", "core.worktree", "core.attributesfile", "core.alternaterefscommand",
+                                          "sequence.editor", "interactive.difffilter", "web.browser", "diff.external"]
+public func apGitCodeKey(_ key: String) -> Bool {
+    let k = key.lowercased()
+    let parts = k.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    guard parts.count >= 2, let section = parts.first, let last = parts.last else { return true }   // 꼴이 이상하면 견준다(닫힌 쪽)
+    if apGitCodeSections.contains(section) || apGitCodeKeys.contains(k) { return true }
+    switch section {
+    case "diff": return parts.count >= 3 && ["command", "textconv"].contains(last)   // diff.<드라이버>.command·textconv
+    case "merge": return parts.count >= 3 && last == "driver"                         // merge.<드라이버>.driver
+    case "remote": return parts.count >= 3 && ["uploadpack", "receivepack", "vcs"].contains(last)
+    case "submodule": return parts.count >= 3 && last == "update"                     // submodule.<이름>.update = !명령
+    default: return false
+    }
+}
+// 지문에 넣을 설정 줄(git 이 준 차례 그대로, 코드를 부를 수 있는 키만)
+public func apGitCodeConfigLines(_ es: [APConfigEntry]) -> [String] {
+    es.filter { apGitCodeKey($0.key) }.map { $0.key.lowercased() + ($0.value.map { "=" + $0 } ?? "") }
+}
+// ② 작업 트리 기록(worktrees/<이름>)은 그 작업 트리 자리(gitdir 파일이 가리키는 .git 파일)가 이 실행이 쓸 수 있는 자리(작업 폴더·쓰기 범위·단위 폴더·
+//    임시 폴더) 안인 것만 본다. paths 는 엔진이 읽은 자리의 후보(글자 그대로 푼 것과 실제 경로)이고, 비었으면(읽지 못함·기록 폴더가 폴더가 아님) 본다(닫힌 쪽)
+public let apModelTempPlaces = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"]
+// 글자로만 푼 경로(. 과 .. 조각, 겹친 빗금). standardizedFileURL 은 있는 자리일 때만 /private 를 떼어 견주기가 디스크에 따라 달라져 쓰지 않는다
+private func apLexicalPath(_ p: String) -> String {
+    var out: [Substring] = []
+    for c in p.split(separator: "/") where c != "." {
+        if c == ".." { if !out.isEmpty { out.removeLast() } } else { out.append(c) }
+    }
+    return "/" + out.joined(separator: "/")
+}
+public func apRootWorktreeWatched(paths: [String], scope: [String]) -> Bool {
+    func key(_ p: String) -> String { apPathKey(apLexicalPath(p)) }
+    let ps = paths.filter { $0.hasPrefix("/") }.map(key)
+    guard !ps.isEmpty else { return true }
+    let sc = scope.filter { $0.hasPrefix("/") }.map(key)
+    if sc.contains("/") { return true }
+    return ps.contains { p in sc.contains { p == $0 || p.hasPrefix($0 + "/") } }
+}
