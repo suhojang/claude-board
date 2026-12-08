@@ -70,3 +70,23 @@ public func apRootWorktreeWatched(paths: [String], scope: [String]) -> Bool {
     if sc.contains("/") { return true }
     return ps.contains { p in sc.contains { p == $0 || p.hasPrefix($0 + "/") } }
 }
+
+// git 자리 지문의 갈래(3.4.1 리뷰 고침): 엔진 gitPlaceDigest 는 폴더 자리를 "dir:<전체> config=<h> hooks=<h> worktrees=<h> other=<h>" 로 남긴다.
+// 출발 때와 지금 지문으로 무엇이 바뀌었는지 사람이 읽을 글(알 수 있는 만큼 — 갈래가 없는 꼴이면 "바뀜")
+public let apGitPlaceParts = ["config", "hooks", "worktrees", "other"]
+public func apGitPlaceChange(base: String?, now: String?) -> String {
+    guard let base else { return "새로 생김" }
+    guard let now, now != "none" else { return "없어짐" }
+    func parts(_ d: String) -> [String: String]? {
+        let t = d.split(separator: " ").map(String.init)
+        guard t.first?.hasPrefix("dir:") == true else { return nil }
+        var o: [String: String] = [:]
+        for x in t.dropFirst() { if let i = x.firstIndex(of: "=") { o[String(x[..<i])] = String(x[x.index(after: i)...]) } }
+        return o.isEmpty ? nil : o
+    }
+    if base.hasPrefix("dir:") != now.hasPrefix("dir:") { return "폴더와 파일·바로 가기 사이로 꼴 바뀜" }
+    guard let b = parts(base), let n = parts(now) else { return "바뀜" }
+    let words = [("config", "git 설정"), ("hooks", "hook"), ("worktrees", "작업 트리 기록"), ("other", "그 밖의 git 파일")]
+    let changed = words.filter { b[$0.0] != n[$0.0] }.map(\.1)
+    return changed.isEmpty ? "바뀜" : changed.joined(separator: "·") + " 바뀜"
+}

@@ -296,7 +296,7 @@ private let interpreterRows: [InterpreterRow] = [
           (subpath "/W/repo/.git/hooks")
           (subpath "/W/repo/s/a.sh"))
         ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
-        (deny file-write-create file-write-unlink
+        (deny file-write-create file-write-unlink file-write-data
           (literal "/W/repo")
           (literal "/W/repo/.git")
           (literal "/W/repo/s"))
@@ -371,7 +371,7 @@ private let interpreterRows: [InterpreterRow] = [
           (subpath "/W/repo/.git/HEAD")
           (subpath "/W/repo/.git/worktrees"))
         ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
-        (deny file-write-create file-write-unlink
+        (deny file-write-create file-write-unlink file-write-data
           (literal "/W/repo")
           (literal "/W/repo/.claude")
           (literal "/W/repo/.git")
@@ -464,15 +464,17 @@ private let interpreterRows: [InterpreterRow] = [
         ("잠근 폴더 지우기(rmdir)", ["file-write-unlink"], true),
         ("없는 잠금 자리에 폴더·파일·FIFO·바로 가기·하드 링크·복제 만들기", ["file-write-create"], true),
         ("없는 잠금 자리로 옮겨 오기(임시 폴더·작업 폴더 안 폴더)", ["file-write-create"], true),
+        ("잠금 자리가 git 파일(하위 저장소·하위 모듈의 .git)일 때 고쳐 쓰기·덧붙이기", ["file-write-data"], true),
     ]
     @Test("조상 잠금은 만들기·지우기만 막는다(뿌리에 통째 복사하는 판정은 된다, 3.4.1 리뷰 2차)", arguments: lockOpRows)
     func 조상잠금연산(row: (what: String, ops: [String], blocked: Bool)) {
         #expect(row.ops.contains { apJudgeLockOps.contains($0) } == row.blocked, "\(row.what)")
     }
-    @Test("조상 잠금 줄은 file-write* 가 아니라 만들기·지우기 연산으로 프로필에 들어간다")
+    @Test("조상 잠금 줄은 file-write* 가 아니라 만들기·지우기·내용 쓰기 연산으로 프로필에 들어간다(하위 저장소의 git 파일 자리 포함)")
     func 조상잠금줄() {
-        let t = apJudgeProfile(APJudgeSandbox(write: ["/W/repo"], denyWrite: ["/W/repo/.git/hooks"], evidence: "/R/e", denyRead: [], socketDirs: [])).text
-        #expect(t.contains("(deny file-write-create file-write-unlink\n  (literal \"/W/repo\")\n  (literal \"/W/repo/.git\"))"))
+        // 하위 폴더 app 의 .git 이 git 파일(하위 모듈·--separate-git-dir)이면 엔진 harnessDeny 가 app/.git/config 등을 막고, app/.git 자체는 조상 잠금에만 든다
+        let t = apJudgeProfile(APJudgeSandbox(write: ["/W/repo"], denyWrite: ["/W/repo/.git/hooks", "/W/repo/app/.git/config"], evidence: "/R/e", denyRead: [], socketDirs: [])).text
+        #expect(t.contains("(deny file-write-create file-write-unlink file-write-data\n  (literal \"/W/repo\")\n  (literal \"/W/repo/.git\")\n  (literal \"/W/repo/app\")\n  (literal \"/W/repo/app/.git\"))"))
         #expect(!t.contains("(deny file-write*\n  (literal"))
     }
 

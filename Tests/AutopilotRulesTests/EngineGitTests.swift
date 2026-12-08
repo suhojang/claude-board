@@ -49,7 +49,8 @@ import AutopilotRules
         ("submodule.s.update", true, "!명령 꼴"), ("submodule.s.ignore", true, "하위 모듈 무시 풀기"),
         ("sequence.editor", true, "rebase 편집기"), ("protocol.ext.allow", true, "ext:: 열기"), ("uploadpack.packobjectshook", true, "pack hook"),
         ("lfs.customtransfer.x.path", true, "lfs 전송 도구(자동 보안 검토)"), ("lfs.standalonetransferagent", true, "lfs 전송 도구 고르기"),
-        ("imap.tunnel", true, "imap-send 터널 명령(자동 보안 검토)"), ("zzfuture.helper", true, "모르는 절은 견준다(닫힌 쪽)"),
+        ("imap.tunnel", true, "imap-send 터널 명령(자동 보안 검토)"), ("lfs.extension.x.clean", true, "lfs 확장 명령(리뷰 M1)"),
+        ("lfs.extension.x.smudge", true, "lfs 확장 명령"), ("instaweb.httpd", true, "git instaweb 의 httpd(리뷰 M1)"), ("instaweb.browser", true, "git instaweb 의 브라우저"), ("zzfuture.helper", true, "모르는 절은 견준다(닫힌 쪽)"),
         ("pull.rebase", true, "흔히 바뀌지 않는 키는 견준다(사람이 바꿨으면 되돌리기)"), ("core", true, "꼴이 이상한 키(절만)는 견준다"),
         ("branch.autopilot/r1.remote", false, "push -u·branch -u"), ("branch.autopilot/r1.merge", false, "push -u"), ("branch.x.description", false, "가지 설명"),
         ("branch.x.vscode-merge-base", false, "편집기가 적는 표지"), ("remote.origin.url", false, "remote add"), ("remote.origin.fetch", false, "remote add"),
@@ -73,6 +74,19 @@ import AutopilotRules
         #expect(apGitWatchedConfigLines(before + [APConfigEntry(key: "core.fsmonitor", value: "/tmp/x.sh")]) != apGitWatchedConfigLines(before))
         #expect(apGitWatchedConfigLines(before + [APConfigEntry(key: "lfs.customtransfer.x.path", value: "/tmp/x")]) != apGitWatchedConfigLines(before))
     }
+    @Test("git 자리 바뀜 글: 갈래 지문으로 무엇이 바뀌었는지(3.4.1 리뷰 M3)")
+    func 바뀜글() {
+        let b = "dir:aaa config=1 hooks=2 worktrees=3 other=4"
+        #expect(apGitPlaceChange(base: nil, now: b) == "새로 생김")
+        #expect(apGitPlaceChange(base: b, now: nil) == "없어짐" && apGitPlaceChange(base: b, now: "none") == "없어짐")
+        #expect(apGitPlaceChange(base: b, now: "dir:bbb config=1 hooks=9 worktrees=3 other=4") == "hook 바뀜")
+        #expect(apGitPlaceChange(base: b, now: "dir:bbb config=8 hooks=2 worktrees=7 other=4") == "git 설정·작업 트리 기록 바뀜")
+        #expect(apGitPlaceChange(base: b, now: "dir:bbb config=1 hooks=2 worktrees=3 other=5") == "그 밖의 git 파일 바뀜")
+        #expect(apGitPlaceChange(base: b, now: "file:abc") == "폴더와 파일·바로 가기 사이로 꼴 바뀜")
+        #expect(apGitPlaceChange(base: "dir:aaa", now: "dir:bbb") == "바뀜")   // 갈래 없는 꼴
+        #expect(apGitPlaceParts == ["config", "hooks", "worktrees", "other"])
+    }
+
     @Test("사람 작업 트리 기록의 commondir: git 이 쓰는 ../.. 만 표준")
     func 공통자리() {
         #expect(apWorktreeCommondirStandard("../..\n") && apWorktreeCommondirStandard("../.."))

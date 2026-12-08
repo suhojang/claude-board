@@ -1157,7 +1157,14 @@ func gitPlaceDigest(_ p: String, budget: inout Int, root: Bool = false, scope: [
             add("worktrees", p + "/worktrees")
         }
     }
-    return ("dir:" + sha256(Data(lines.joined(separator: "\n").utf8)), cost, full)
+    // 갈래별 지문을 함께 남긴다(3.4.1 리뷰 고침: 바뀌었을 때 무엇이 바뀌었는지 글로 알리려고, 규칙 apGitPlaceChange)
+    func part(_ line: String) -> String {
+        let label = line.split(separator: "\t", maxSplits: 1).first.map(String.init) ?? ""
+        if label == "config" || label == "config.worktree" { return "config" }
+        return label.hasPrefix("hooks") ? "hooks" : label.hasPrefix("worktrees") ? "worktrees" : "other"
+    }
+    let parts = apGitPlaceParts.map { k in k + "=" + String(sha256(Data(lines.filter { part($0) == k }.joined(separator: "\n").utf8)).prefix(16)) }
+    return ("dir:" + sha256(Data(lines.joined(separator: "\n").utf8)) + " " + parts.joined(separator: " "), cost, full)
 }
 // 작업 트리 기록 하나가 가리키는 작업 트리 자리(.git 파일)의 후보: 글자 그대로 푼 것과 실제 경로. 기록 폴더가 폴더가 아니거나 gitdir 를 읽지 못하면 []
 // (apRootWorktreeWatched 가 본다). gitdir 는 git 2.48 부터 기록 폴더 기준 상대 경로일 수 있다(worktree.useRelativePaths)
@@ -2524,10 +2531,14 @@ final class Engine {
         // 걸리면 이어받지 않고 일시정지로 두고 까닭을 run.json takeover.blocked 에(보드는 탭을 열지 않고 까닭을 보인다).
         // 하네스도 기준과 같아야 한다(3.4.1: 탭의 claude 는 샌드박스 없이 그 hook·설정을 읽는다, 규칙 apHarnessTakeoverGuard)
         if let why = takeoverGitBlock(n, record: true) ?? takeoverHarnessWhy() {
+            // 이미 일시정지였으면(하네스 일시정지 등) 그 까닭을 지우지 않고 함께 보인다 — 카드에서 "되돌린 뒤 재개" 길이 사라지지 않게(3.4.1 디버거 재측정).
+            // 거듭 눌러도 처음 까닭 하나만(blocked.before 에 둔다)
+            let before = ((run["takeover"] as? [String: Any])?["blocked"] as? [String: Any])?["before"] as? String
+                ?? (run["state"] as? String == "paused" ? run["reason"] as? String : nil)
             run["takeover"] = ["session": sid, "unit": n, "cwd": cwd(n), "at": r3(now()), "ts": run["control_seen"] ?? NSNull(),
-                               "blocked": ["at": r3(now()), "why": why]] as [String: Any]
+                               "blocked": ["at": r3(now()), "why": why, "before": before ?? NSNull()] as [String: Any]] as [String: Any]
             event("board", "터미널로 이어받지 않았습니다: \(why)")
-            setState("paused", "터미널로 이어받지 않고 일시정지로 두었습니다: \(why)")
+            setState("paused", "터미널로 이어받지 않고 일시정지로 두었습니다: \(why)" + (before.map { " · 앞의 일시정지 까닭: " + $0 } ?? ""))
             releaseSlot()
             return
         }
@@ -3254,7 +3265,7 @@ final class Engine {
         for (p, d) in scan.places.sorted(by: { $0.key < $1.key }) where base[p] != d {
             guard !seen.contains(where: { $0["path"] as? String == p && $0["digest"] as? String == d }) else { continue }
             seen.append(["path": p, "digest": d, "change": base[p] == nil ? "new" : "changed", "when": when, "at": r3(now())])
-            found.append((p.hasPrefix(home + "/") ? "~/" + p.dropFirst(home.count + 1) : p) + (base[p] == nil ? "" : "(설정 바뀜)"))
+            found.append(gitDriftLabel(p, base[p], d))
         }
         b["git_places_changed"] = seen
         let last = b["git_places_scan"] as? [String: Any]
@@ -3264,13 +3275,17 @@ final class Engine {
         b["git_places_scan"] = ["complete": scan.complete && late == nil, "why": why.isEmpty ? NSNull() : why, "when": when] as [String: Any]
         br = b; saveRun()
         if !found.isEmpty {
-            event("engine", "보안: \(when) 작업 트리 안에 출발 때 없던(또는 설정이 바뀐) git 자리 \(found.count)곳이 있습니다(\(found.prefix(3).joined(separator: ", "))\(found.count > 3 ? " 등" : "")). 지우지 않았습니다. 그 폴더에서 git 을 돌리기 전에 사람이 확인하세요.")
+            event("engine", "보안: \(when) 작업 트리 안에 출발 때와 다른 git 자리 \(found.count)곳이 있습니다(\(found.prefix(3).joined(separator: ", "))\(found.count > 3 ? " 등" : "")). 지우지 않았습니다. 그 폴더에서 git 을 돌리기 전에 사람이 확인하세요.")
         }
         if !scan.complete, (last?["complete"] as? Bool ?? true) || (last?["why"] as? String) != why {
             event("engine", "보안: \(when) 작업 트리를 다 훑지 못했습니다(\(scan.why ?? "?")). 출발 때 없던 git 자리가 있을 수 있는 것으로 봅니다. 그 작업 트리의 하위 폴더에서 git 을 돌리기 전에 사람이 확인하세요.")
         }
-        let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { $0.hasPrefix(home + "/") ? "~/" + $0.dropFirst(home.count + 1) : $0 }
+        let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { gitDriftLabel($0, base[$0], scan.places[$0]) }
         return (drift, scan.complete && late == nil, why.isEmpty ? nil : why)
+    }
+    // 바뀐 git 자리 한 곳의 보일 글: 홈은 ~ 로 줄이고 무엇이 바뀌었는지(규칙 apGitPlaceChange)
+    func gitDriftLabel(_ p: String, _ base: String?, _ now: String?) -> String {
+        (p.hasPrefix(home + "/") ? "~/" + p.dropFirst(home.count + 1) : p) + "(" + apGitPlaceChange(base: base, now: now) + ")"
     }
     // 뿌리 .git 의 작업 트리 기록 가운데 볼 것(이 실행이 쓸 수 있는 자리 안을 가리키는 것): 작업 폴더 뿌리·쓰기 범위·단위 폴더·임시 폴더, 실제 경로도 함께
     var gitWatchScope: [String] {
@@ -3288,7 +3303,7 @@ final class Engine {
         guard let base = br["git_places"] as? [String: String], br["git_places_late"] == nil else { return ([], false, "출발 때 기록 없음") }
         let s0 = gitPlaces(repos.map(wt), scope: gitWatchScope)
         let scan = (places: rootKnown(s0.places, base), complete: s0.complete, why: s0.why)
-        let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { $0.hasPrefix(home + "/") ? "~/" + $0.dropFirst(home.count + 1) : $0 }
+        let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { gitDriftLabel($0, base[$0], scan.places[$0]) }
         return (drift, scan.complete, scan.why)
     }
     // 이어받기 전 git 막기(⑫-8 보안 검토 고침, HIGH): 엔진이 자기 claude 앞에 두는 unitGitOK 와 같은 확인을 이 단위 작업 폴더와 모든 저장소에 —

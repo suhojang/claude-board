@@ -204,7 +204,9 @@ public func apTakeoverGitBlock(gitWhy: String?, drift: [String], complete: Bool,
     if let w = gitWhy { return "보안: \(w) 보드 탭의 claude 는 엔진의 git 보호 없이 그 자리에서 git 을 부르므로 이어받지 않습니다. 사람이 확인하세요" }
     if !drift.isEmpty {
         let shown = drift.prefix(3).joined(separator: ", ") + (drift.count > 3 ? " 등" : "")
-        return "보안: 작업 트리에 출발 때 없던(또는 설정이 바뀐) git 자리 \(drift.count)곳이 있어(\(shown)) 이어받지 않습니다. 사람이 확인하세요"
+        // drift 줄은 엔진이 "<자리>(무엇이 바뀜)" 꼴로 준다(apGitPlaceChange). 기준을 다시 잡는 길은 없으므로 되돌리면 된다는 것을 글이 알린다
+        return "보안: 작업 트리의 git 자리 \(drift.count)곳이 출발 때와 달라(\(shown)) 이어받지 않습니다. 보드 탭의 claude 와 셸은 엔진의 git 보호 없이 그 자리에서 "
+            + "git 을 부릅니다. 사람이 확인하고 출발 때대로 되돌리거나(git 설정·hook·작업 트리 기록) 새로 생긴 git 자리를 치우면 다시 이어받을 수 있습니다"
     }
     if !complete { return "보안: 작업 트리를 다 훑지 못해(\(scanWhy ?? "?")) 출발 때 없던 git 자리가 있을 수 있어 이어받지 않습니다" }
     return nil

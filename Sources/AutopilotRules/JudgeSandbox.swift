@@ -85,11 +85,11 @@ public func apJudgeGitPlaces(work: String, gitDir: String, commonDir: String?) -
 }
 
 // 막은 자리의 조상 가운데 쓰기 범위 안인 것(그 범위 뿌리 포함, 아직 없는 자리도, 3.4.1 판정 샌드박스 쓰기 범위 좁힘). 이 폴더들은 정확히 그 경로만
-// 만들기·지우기(이름 바꾸기·옮기기 포함)를 막는다(apJudgeProfile, file-write-create·file-write-unlink). 그 폴더 자체의 시각·확장 속성·권한 쓰기는 두어
+// 만들기·지우기(이름 바꾸기·옮기기 포함)와 내용 쓰기를 막는다(apJudgeProfile, apJudgeLockOps). 그 폴더 자체의 시각·확장 속성·권한 쓰기는 두어
 // 뿌리에 폴더 내용을 통째로 복사하는 판정(cp -R·rsync -a 등)이 되고, 그 안의 다른 파일 쓰기(커밋 등)도 그 경로가 아니라 그대로 된다. 글롭 조각(*)은 그대로 둔다
-// 그 잠금이 막는 Seatbelt 연산: 만들기·지우기만(이름 바꾸기·옮기기·바꿔치기·옮겨 오기·바로 가기·하드 링크·복제는 이 둘에 걸림, 2026-12-08 sandbox-exec 실측).
-// 시각·확장 속성·권한·표지 쓰기(file-write-times·xattr·mode·flags)는 막지 않는다
-public let apJudgeLockOps = ["file-write-create", "file-write-unlink"]
+// 그 잠금이 막는 Seatbelt 연산: 만들기·지우기(이름 바꾸기·옮기기·바꿔치기·옮겨 오기·바로 가기·하드 링크·복제는 이 둘에 걸림)와 내용 쓰기(잠금 자리가
+// 파일일 때 — 하위 저장소·하위 모듈의 .git 파일), 2026-12-08 sandbox-exec 실측. 시각·확장 속성·권한·표지 쓰기(file-write-times·xattr·mode·flags)는 막지 않는다
+public let apJudgeLockOps = ["file-write-create", "file-write-unlink", "file-write-data"]
 public func apJudgeAncestorLocks(write: [String], denyWrite: [String]) -> [String] {
     func trim(_ p: String) -> String { var x = p; while x.count > 1, x.hasSuffix("/") { x.removeLast() }; return x }
     let roots = write.map(trim)
