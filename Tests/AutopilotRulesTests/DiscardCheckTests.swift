@@ -70,6 +70,22 @@ private let discardRows: [DiscardCheckRow] = [
           seen: APDiscardSeen(heads: [k(repo, "features/parent/ZZ-1"): a, k(repo, "features/ZZ-2"): b], clean: true),
           refs: [.init(repo: repo, branch: "features/parent/ZZ-1", now: .head(a)), .init(repo: repo, branch: "features/ZZ-2", now: .head(c))], trees: [], go: false,
           has: ["features/ZZ-2: 머리가 bbbbbbb 에서 ccccccc"]),
+    // 3.4.1 합칠 때(목록 9): 보드가 확인 글에 센 무시하는 항목 수(--expect-ignored)와 지울 작업 폴더의 지금 수
+    .init(note: "무시하는 파일 수가 같음(파일 2·폴더 1 = 3) → 지움",
+          seen: APDiscardSeen(heads: [k(): a], clean: true, ignored: 3), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: false, loose: false, ignored: APIgnored(files: 2, dirs: 1))], go: true, has: []),
+    .init(note: "확인 글을 그린 뒤 .env 같은 무시하는 파일이 생김 → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: true, ignored: 0), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: false, loose: false, ignored: APIgnored(files: 1, dirs: 0))], go: false,
+          has: ["무시하는 파일(.gitignore 에 든 .env 등)이 0개에서 1개로 바뀌었습니다"]),
+    .init(note: "무시하는 파일을 세지 못함(FIFO·자리 확인에 걸림) → 거절",
+          seen: APDiscardSeen(heads: [k(): a], clean: false, ignored: 2), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: true, loose: false, ignored: nil)], go: false, has: ["무시하는 파일 수를 세지 못했습니다"]),
+    .init(note: "수를 넘기지 않음(세지 못해 확인 글이 \"있으면 함께\"): 무시하는 파일은 보지 않음",
+          seen: APDiscardSeen(heads: [k(): a], clean: true), refs: [.init(repo: repo, branch: work, now: .head(a))],
+          trees: [.init(path: tree, dirty: false, loose: false, ignored: APIgnored(files: 5, dirs: 0))], go: true, has: []),
+    .init(note: "지울 작업 폴더가 없음(3.4.1 판정 keep — 다른 가지가 걸려 남김): 수를 넘겼어도 지금 수 0 과 견줌",
+          seen: APDiscardSeen(heads: [k(): a], clean: true, ignored: 0), refs: [.init(repo: repo, branch: work, now: .head(a))], trees: [], go: true, has: []),
 ]
 
 private let ignoredRows: [(String, APGitRead, APIgnored?)] = [

@@ -162,34 +162,23 @@ public func apSourceEmptyNow(recorded: Bool, live: APSourceLive?) -> APEmptyNow 
     return .empty
 }
 
-// 보드가 제한 시간을 두고 돌린 git 읽기 하나의 결과(2026-12-07 2차 최종 검토 2 N1). 모델이 쓸 수 있던 작업 폴더에 FIFO(.gitignore·.gitattributes·
+// 제한 시간을 두고 돌린 git 읽기의 결과 APGitRead·제한 시간 apLiveGitSeconds·결과 글 apGitReadText 는 MergeTree.swift 에 하나만 둔다
+// (2차 최종 검토 2 N1 과 3.4.1 이 같은 꼴을 따로 만들었던 것을 main 3.4.1 을 합칠 때 모음). 모델이 쓸 수 있던 작업 폴더에 FIFO(.gitignore·.gitattributes·
 // 중첩 폴더의 .git/HEAD)가 있으면 git status 가 그것을 열고 쓰는 쪽이 올 때까지 끝나지 않는다(git 2.50 실측: --untracked-files=normal 은 .gitignore·
-// 중첩 .git/HEAD 에서, --untracked-files=no 도 .gitattributes 와 내용을 견줘야 하는 추적 파일에서 멈춤. 막는 git 설정은 찾지 못함). 그래서 보드는
-// 제한 시간(apLiveGitSeconds)이 지나면 그 git 과 자식(process group)을 끝내고 timedOut 으로 둔다 — 결과는 모름이다
+// 중첩 .git/HEAD 에서, --untracked-files=no 도 .gitattributes 와 내용을 견줘야 하는 추적 파일에서 멈춤. 막는 git 설정은 찾지 못함).
 // 2차 최종 검토 3 사소함: 읽지 못한 폴더(chmod 000 등)에서 git status 는 경고를 표준 오류로만 내고 0 으로 끝나 깨끗으로 읽혔다 — 표준 오류가
-// 비지 않았으면 모름이다. 기다리기(waitpid)가 실패하면(ECHILD 등) 종료 코드를 모르므로 failed 로 둔다(보드 apGitTimed)
-public enum APGitRead: Equatable, Sendable {
-    case done(code: Int32, out: String, err: String = "")   // 끝남(종료 코드·표준 출력·표준 오류)
-    case timedOut                         // 제한 시간이 지나 끝냄
-    case failed                           // 띄우지 못함·기다리지 못함
-}
-// 끝났고 0 으로 끝났고 표준 오류가 비었을 때만 표준 출력, 아니면 모름(nil)
-private func apGitReadOK(_ r: APGitRead) -> String? {
-    guard case .done(let code, let out, let err) = r, code == 0, err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-    return out
-}
-public let apLiveGitSeconds: Double = 10
+// 비지 않았으면 모름이다(apGitReadText). 기다리기(waitpid)가 실패하면(ECHILD 등) 종료 코드를 모르므로 failed(보드 apGitTimed·엔진 gitTimed)
 // 시간이 넘어 끊긴 읽기가 있었을 때 결과 리뷰에 보이는 글(합칠 것 없음 자리)
 public let apLiveGitLateText = "작업 폴더의 git 읽기가 \(Int(apLiveGitSeconds))초 안에 끝나지 않아 끊었습니다(작업 폴더에 FIFO 같은 특수 파일이 있을 수 있습니다). "
     + "합칠 것이 없는지 몰라 합치기 단추를 그대로 둡니다. 저장소를 확인한 뒤 다시 보기를 누릅니다."
 // git status --porcelain 결과 → 작업 폴더에 무엇이 있는가. 시간 넘음·띄우지 못함·기다리지 못함·0 아닌 종료·표준 오류가 있음은 모름(nil)
 public func apStatusDirty(_ r: APGitRead) -> Bool? {
-    guard let out = apGitReadOK(r) else { return nil }
+    guard let out = apGitReadText(r) else { return nil }
     return !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 // git rev-list --count 결과 → 커밋 수. 시간 넘음·띄우지 못함·기다리지 못함·0 아닌 종료·표준 오류가 있음·숫자 아님은 모름(nil)
 public func apRevCount(_ r: APGitRead) -> Int? {
-    guard let out = apGitReadOK(r) else { return nil }
+    guard let out = apGitReadText(r) else { return nil }
     return Int(out.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 >= 0 ? $0 : nil }
 }
 
@@ -319,7 +308,8 @@ public struct APRefKey: Hashable, Sendable {
 public struct APDiscardSeen: Equatable, Sendable {
     public var heads: [APRefKey: String]   // 그때 본 가지 머리(sha). 그때 없던 가지는 넣지 않는다
     public var clean: Bool                 // 지울 작업 폴더가 깨끗했다(추적하지 않는 파일도 없음). 거짓이면 사람이 "변경도 함께 사라집니다"를 보고 눌렀다
-    public init(heads: [APRefKey: String], clean: Bool) { self.heads = heads; self.clean = clean }
+    public var ignored: Int?               // 지울 작업 폴더의 무시하는 항목 수(파일 + 통째로 무시하는 폴더, 3.4.1 합칠 때 목록 9). 세지 못했으면 nil(견주지 않음)
+    public init(heads: [APRefKey: String], clean: Bool, ignored: Int? = nil) { self.heads = heads; self.clean = clean; self.ignored = ignored }
 }
 
 // 엔진이 지우기 직전에 다시 읽은 가지 머리
@@ -341,7 +331,8 @@ public struct APDiscardTreeNow: Equatable, Sendable {
     public let path: String
     public let dirty: Bool?   // status --porcelain(추적하지 않는 파일 포함)에 무엇이 있다. 읽지 못하면 nil
     public let loose: Bool?   // HEAD 가 가지에 붙지 않았고 그 커밋이 어느 가지에도 없다(지우면 닿지 않음). 읽지 못하면 nil
-    public init(path: String, dirty: Bool?, loose: Bool?) { self.path = path; self.dirty = dirty; self.loose = loose }
+    public let ignored: APIgnored?   // 무시하는 항목(.env·node_modules 등 — worktree remove --force 가 함께 지움). 세지 못하면 nil
+    public init(path: String, dirty: Bool?, loose: Bool?, ignored: APIgnored? = nil) { self.path = path; self.dirty = dirty; self.loose = loose; self.ignored = ignored }
 }
 
 public enum APDiscardVerdict: Equatable, Sendable {
@@ -382,6 +373,15 @@ public func apDiscardCheck(seen: APDiscardSeen?, refs: [APDiscardRefNow], trees:
             }
         }
     }
+    // 무시하는 파일 수(3.4.1 합칠 때 목록 9): 보드가 확인 글에 센 수를 넘겼으면 지울 작업 폴더 모두의 지금 수와 견준다 — 확인 글을 그린 뒤 생긴 .env 같은
+    // 무시하는 파일이 알리지 않은 채 함께 지워지지 않게. 지울 작업 폴더가 없으면 지금 수는 0
+    if let want = seen.ignored {
+        if trees.contains(where: { $0.ignored == nil }) { why.append("지울 작업 폴더의 무시하는 파일 수를 세지 못했습니다") }
+        else {
+            let now = trees.reduce(0) { $0 + ($1.ignored?.files ?? 0) + ($1.ignored?.dirs ?? 0) }
+            if now != want { why.append("지울 작업 폴더의 무시하는 파일(.gitignore 에 든 .env 등)이 \(want)개에서 \(now)개로 바뀌었습니다") }
+        }
+    }
     guard !why.isEmpty else { return .go }
     return .refuse("버리지 않았습니다(아무것도 바꾸지 않음). 결과 리뷰가 확인 글을 그린 뒤 가지나 작업 폴더가 바뀌었거나 지금 값을 읽지 못했습니다. "
                    + "결과 리뷰에서 다시 보기를 누르고 새 확인 글을 본 뒤 다시 누릅니다.\n" + why.map { "  - " + $0 }.joined(separator: "\n"))
@@ -397,7 +397,7 @@ public struct APIgnored: Equatable, Sendable {
 // git status --porcelain -z --ignored --untracked-files=normal 결과 → 무시하는 항목 수("!! " 로 시작하는 항목). 시간 넘음·실패·표준 오류는 모름(nil).
 // -z 꼴의 이름 바꿈·복사 항목(X 가 R·C)은 옛 경로가 다음 칸에 따로 오므로 건너뛴다
 public func apIgnoredCount(_ r: APGitRead) -> APIgnored? {
-    guard let out = apGitReadOK(r) else { return nil }
+    guard let out = apGitReadText(r) else { return nil }
     var n = APIgnored(files: 0, dirs: 0), skip = false
     for e in out.split(separator: "\0", omittingEmptySubsequences: true) {
         if skip { skip = false; continue }

@@ -295,6 +295,17 @@ private let interpreterRows: [InterpreterRow] = [
           (subpath "/Users/a/.claude")
           (subpath "/W/repo/.git/hooks")
           (subpath "/W/repo/s/a.sh"))
+        ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
+        (deny file-write-create file-write-unlink file-write-data
+          (literal "/W/repo")
+          (literal "/W/repo/.git")
+          (literal "/W/repo/s"))
+        ;; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)
+        (deny file-write*
+          (regex #"/\\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Mm][Dd]$")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Ll][Oo][Cc][Aa][Ll]\\.[Mm][Dd]$")
+          (regex #"/\\.[Mm][Cc][Pp]\\.[Jj][Ss][Oo][Nn]$"))
         ;; 이번 증거 폴더(뒤 규칙이 이긴다)
         (allow file-write*
           (subpath "/Users/a/Library/Application Support/Claude Board Dev/autopilot/runs/r/units/1/evidence/check-0"))
@@ -318,6 +329,153 @@ private let interpreterRows: [InterpreterRow] = [
           (remote unix-socket (path-literal "/var/run/docker.sock")))
 
         """)
+    }
+
+    @Test("git 폴더 자리(3.4.1 판정 샌드박스 쓰기 범위 좁힘): 원래 작업 트리 모드는 공통 worktrees 막기, 따로 작업 트리는 그대로")
+    func git폴더자리() {
+        // 원래 작업 트리 모드(작업 폴더 = 저장소 뿌리): 쓰기 범위에 든 .git 의 worktrees 를 통째로 막는다
+        let inPlace = apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
+        #expect(inPlace.write.isEmpty && inPlace.deny == ["/W/repo/.git/HEAD", "/W/repo/.git/worktrees"])
+        // 원래 작업 트리 모드에서 판정이 저장소 하위 폴더에서 돌면 .git 이 작업 폴더 밖이라 열리므로 그 설정 자리와 worktrees 를 함께 막는다
+        let sub = apJudgeGitPlaces(work: "/W/repo/app", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
+        #expect(sub.write == ["/W/repo/.git"])
+        #expect(sub.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info", "locked", "objects/info/alternates", "modules", "HEAD"].map { "/W/repo/.git/" + $0 }
+                + ["/W/repo/.git/worktrees"])
+        // 따로 작업 트리 모드: 그 작업 트리의 git 폴더만 열고 설정 자리만 막는다(이전과 같음, 공통 worktrees 는 열리지 않아 막을 것이 없다)
+        let wt = apJudgeGitPlaces(work: "/h/.claude-board/worktrees/r1/repo", gitDir: "/W/repo/.git/worktrees/repo", commonDir: "/W/repo/.git")
+        #expect(wt.write == ["/W/repo/.git/worktrees/repo"])
+        #expect(wt.deny == ["config.worktree", "commondir", "gitdir", "config", "hooks", "info", "locked", "objects/info/alternates", "modules", "HEAD"]
+                .map { "/W/repo/.git/worktrees/repo/" + $0 })
+        // 공통 git 폴더를 모르면 worktrees 는 막지 못한다(엔진은 이때 판정을 돌리지 않는다, F2) — HEAD 는 막는다
+        #expect(apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: nil).deny == ["/W/repo/.git/HEAD"])
+    }
+
+    @Test("프로필 골든(원래 작업 트리 모드): 쓰기 금지에 공통 git 폴더의 worktrees(3.4.1)")
+    func 골든원래자리() {
+        let places = apJudgeGitPlaces(work: "/W/repo", gitDir: "/W/repo/.git", commonDir: "/W/repo/.git")
+        let s = APJudgeSandbox(write: ["/W/repo", "/private/var/folders/x/T/claude-board-judge-r-1"] + places.write,
+                               denyWrite: ["/W/repo/.git/hooks", "/W/repo/.git/config", "/W/repo/.claude/settings.json", "/W/repo/.git/worktrees/*/config.worktree"] + places.deny,
+                               evidence: "/R/runs/r/units/1/evidence/check-0", denyRead: [], socketDirs: [])
+        let (text, skipped) = apJudgeProfile(s)
+        #expect(skipped.isEmpty)
+        #expect(text.contains("""
+        (allow file-write*
+          (subpath "/W/repo")
+          (subpath "/private/var/folders/x/T/claude-board-judge-r-1"))
+        ;; 쓰기 범위 안에서도 막는 곳(자율주행 뿌리·하네스 자리·다른 가지·시나리오 원본 등)
+        (deny file-write*
+          (subpath "/W/repo/.git/hooks")
+          (subpath "/W/repo/.git/config")
+          (subpath "/W/repo/.claude/settings.json")
+          (regex #"^/W/repo/\\.git/worktrees/[^/]+/config\\.worktree(/|$)")
+          (subpath "/W/repo/.git/HEAD")
+          (subpath "/W/repo/.git/worktrees"))
+        ;; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게
+        (deny file-write-create file-write-unlink file-write-data
+          (literal "/W/repo")
+          (literal "/W/repo/.claude")
+          (literal "/W/repo/.git")
+          (literal "/W/repo/.git/worktrees")
+          (regex #"^/W/repo/\\.git/worktrees/[^/]+$"))
+        ;; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)
+        (deny file-write*
+          (regex #"/\\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Mm][Dd]$")
+          (regex #"/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Ll][Oo][Cc][Aa][Ll]\\.[Mm][Dd]$")
+          (regex #"/\\.[Mm][Cc][Pp]\\.[Jj][Ss][Oo][Nn]$"))
+        ;; 이번 증거 폴더(뒤 규칙이 이긴다)
+        (allow file-write*
+          (subpath "/R/runs/r/units/1/evidence/check-0"))
+        """))
+    }
+
+    // 3.4.1 판정 샌드박스 쓰기 범위 좁힘: 하네스 이름 꼴 막기를 정규식 그대로 견준다(Seatbelt 정규식과 같은 뜻의 NSRegularExpression)
+    static let harnessPatternRows: [(path: String, blocked: Bool, note: String)] = [
+        ("/W/repo/a/b/c/d/e/.claude", true, "깊이 5 의 없는 .claude 만들기·옮겨 넣기·링크 만들기"),
+        ("/W/repo/a/b/c/d/e/.claude/settings.json", true, "깊이 5 의 설정 파일"),
+        ("/W/repo/a/b/c/d/e/f/g/h/.claude/hooks/x.sh", true, "더 깊은 자리"),
+        ("/W/repo/src/.CLAUDE/settings.json", true, "대소문자(APFS 는 가리지 않음)"),
+        ("/W/repo/src/.Claude", true, "대소문자 섞임"),
+        ("/W/repo/a/b/c/d/e/CLAUDE.md", true, "지시 파일"),
+        ("/W/repo/a/b/c/d/e/claude.MD", true, "지시 파일 대소문자"),
+        ("/W/repo/a/b/c/d/e/CLAUDE.local.md", true, "개인 지시 파일"),
+        ("/W/repo/a/b/c/d/e/.mcp.json", true, "MCP 설정"),
+        ("/W/repo/a/b/c/d/e/.MCP.JSON", true, "MCP 설정 대소문자"),
+        ("/W/repo/src/main.swift", false, "보통 파일"),
+        ("/W/repo/src/.claudex/a", false, "이름이 .claude 로 시작할 뿐인 폴더"),
+        ("/W/repo/src/x.claude", false, "끝이 .claude 인 다른 이름"),
+        ("/W/repo/docs/CLAUDE.md.bak", false, "CLAUDE.md 로 시작할 뿐인 파일"),
+        ("/W/repo/docs/MYCLAUDE.md", false, "끝이 CLAUDE.md 인 다른 이름"),
+        ("/W/repo/a.mcp.json", false, "끝이 .mcp.json 인 다른 이름"),
+        ("/W/repo/.git/objects/ab/cdef", false, "커밋에 쓰는 자리"),
+    ]
+    @Test("하네스 이름 꼴 막기(3.4.1): 깊이·대소문자와 상관없이 하네스 자리만", arguments: harnessPatternRows)
+    func 하네스꼴(row: (path: String, blocked: Bool, note: String)) throws {
+        let hit = try apJudgeHarnessPatterns.contains { p in
+            let re = try NSRegularExpression(pattern: p)
+            return re.firstMatch(in: row.path, range: NSRange(row.path.startIndex..., in: row.path)) != nil
+        }
+        #expect(hit == row.blocked, "\(row.note): \(row.path)")
+    }
+
+    @Test("하네스 이름 꼴 막기는 조상 잠금 뒤·증거 폴더 열기 앞(증거 폴더 안은 열린다)")
+    func 하네스꼴차례() {
+        let s = APJudgeSandbox(write: ["/W/repo"], denyWrite: ["/W/repo/.git/hooks"], evidence: "/R/e", denyRead: [], socketDirs: [])
+        let text = apJudgeProfile(s).text
+        let locks = text.range(of: ";; 막은 곳을 품은 폴더")!.lowerBound, pat = text.range(of: ";; 하네스 자리는 깊이와 상관없이")!.lowerBound
+        let ev = text.range(of: ";; 이번 증거 폴더")!.lowerBound
+        #expect(locks < pat && pat < ev)
+        // 막을 곳이 없어도(쓰기 금지 비어 있음) 꼴 막기는 늘 들어간다
+        let bare = apJudgeProfile(APJudgeSandbox(write: ["/W/repo"], denyWrite: [], evidence: "/R/e", denyRead: [], socketDirs: [])).text
+        #expect(bare.contains(";; 하네스 자리는 깊이와 상관없이") && bare.contains("(regex #\"/\\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)\")"))
+    }
+
+    @Test("막은 곳을 품은 폴더 잠금(3.4.1): 쓰기 범위 안 조상만·뿌리 포함·없는 자리 포함·글롭은 정확히 그 조각")
+    func 조상잠금() {
+        // 없는 .claude 자리로 새 폴더(안에 settings.json)를 옮겨 오는 길: .claude 자체를 잠근다(아직 없어도)
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/.claude/settings.json"]) == ["/W/repo", "/W/repo/.claude"])
+        // .git 을 옮겨 고치고 되돌리는 길: .git 과 그 위 쓰기 범위 뿌리를 잠근다
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/.git/config", "/W/repo/.git/worktrees"]) == ["/W/repo", "/W/repo/.git"])
+        // 하위 폴더의 하네스 자리: 그 하위 폴더까지 차례로
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/app/sub/.claude/hooks"]) == ["/W/repo", "/W/repo/app", "/W/repo/app/sub", "/W/repo/app/sub/.claude"])
+        // 쓰기 범위 밖 조상은 넣지 않는다(이미 막혀 있다)
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/R/autopilot/runs/r1", "/Users/a/.claude"]).isEmpty)
+        // 따로 작업 트리: 열린 git 폴더 자체를 잠근다(옮겨 gitdir·HEAD 를 고치는 길)
+        #expect(apJudgeAncestorLocks(write: ["/h/wt/r1/repo", "/W/repo/.git/worktrees/repo"], denyWrite: ["/W/repo/.git/worktrees/repo/gitdir", "/h/wt/r1/repo/.git"])
+                == ["/W/repo/.git/worktrees/repo", "/h/wt/r1/repo"])
+        // 글롭 조상은 정확히 그 조각만(하위 경로는 아님)
+        #expect(apJudgeAncestorLocks(write: ["/W/repo"], denyWrite: ["/W/repo/.git/modules/*/hooks"]) == ["/W/repo", "/W/repo/.git", "/W/repo/.git/modules", "/W/repo/.git/modules/*"])
+        #expect(apSBPLLiteral("/W/repo/.git/modules/*") == "(regex #\"^/W/repo/\\.git/modules/[^/]+$\")")
+        #expect(apSBPLLiteral("/W/repo/.claude") == "(literal \"/W/repo/.claude\")")
+        #expect(apSBPLLiteral("rel") == nil && apSBPLLiteral("/a\"b") == nil)
+        // 끝 빗금은 떼고 같은 자리는 한 번
+        #expect(apJudgeAncestorLocks(write: ["/W/repo/"], denyWrite: ["/W/repo/.git/config/", "/W/repo/.git/hooks"]) == ["/W/repo", "/W/repo/.git"])
+    }
+
+    // 조상 잠금이 막는 연산(3.4.1 리뷰 2차 고침): 판정이 하는 일마다 Seatbelt 가 보는 연산과 잠금에 걸리는가(2026-12-08 실제 프로필 sandbox-exec 실측,
+    // 원래 작업 트리 모드. 잠금 줄을 빼면 옮기기 줄이 다시 되고, file-write* 로 걸면 복사 줄이 실패했다)
+    static let lockOpRows: [(what: String, ops: [String], blocked: Bool)] = [
+        ("뿌리에 통째 복사(cp -R src/. .·cp -Rp·rsync -a·copytree dirs_exist_ok): 뿌리 시각", ["file-write-times"], false),
+        ("뿌리에 통째 복사: 뿌리 확장 속성", ["file-write-xattr"], false),
+        ("touch . · 뿌리·.git 권한(chmod)", ["file-write-times", "file-write-mode"], false),
+        ("뿌리·.git 표지(chflags)", ["file-write-flags"], false),
+        ("잠근 폴더 이름 바꾸기·옮기기(mv .git·뿌리 → 임시, RENAME_EXCL)", ["file-write-unlink", "file-write-create"], true),
+        ("잠근 폴더 바꿔치기(RENAME_SWAP·renameatx_np)", ["file-write-unlink", "file-write-create"], true),
+        ("잠근 폴더 지우기(rmdir)", ["file-write-unlink"], true),
+        ("없는 잠금 자리에 폴더·파일·FIFO·바로 가기·하드 링크·복제 만들기", ["file-write-create"], true),
+        ("없는 잠금 자리로 옮겨 오기(임시 폴더·작업 폴더 안 폴더)", ["file-write-create"], true),
+        ("잠금 자리가 git 파일(하위 저장소·하위 모듈의 .git)일 때 고쳐 쓰기·덧붙이기", ["file-write-data"], true),
+    ]
+    @Test("조상 잠금은 만들기·지우기만 막는다(뿌리에 통째 복사하는 판정은 된다, 3.4.1 리뷰 2차)", arguments: lockOpRows)
+    func 조상잠금연산(row: (what: String, ops: [String], blocked: Bool)) {
+        #expect(row.ops.contains { apJudgeLockOps.contains($0) } == row.blocked, "\(row.what)")
+    }
+    @Test("조상 잠금 줄은 file-write* 가 아니라 만들기·지우기·내용 쓰기 연산으로 프로필에 들어간다(하위 저장소의 git 파일 자리 포함)")
+    func 조상잠금줄() {
+        // 하위 폴더 app 의 .git 이 git 파일(하위 모듈·--separate-git-dir)이면 엔진 harnessDeny 가 app/.git/config 등을 막고, app/.git 자체는 조상 잠금에만 든다
+        let t = apJudgeProfile(APJudgeSandbox(write: ["/W/repo"], denyWrite: ["/W/repo/.git/hooks", "/W/repo/app/.git/config"], evidence: "/R/e", denyRead: [], socketDirs: [])).text
+        #expect(t.contains("(deny file-write-create file-write-unlink file-write-data\n  (literal \"/W/repo\")\n  (literal \"/W/repo/.git\")\n  (literal \"/W/repo/app\")\n  (literal \"/W/repo/app/.git\"))"))
+        #expect(!t.contains("(deny file-write*\n  (literal"))
     }
 
     @Test("증거 폴더 열기는 쓰기 금지보다 뒤에 온다(뒤 규칙이 이긴다)")

@@ -67,6 +67,67 @@ public struct APJudgeSandbox: Equatable, Sendable {
     }
 }
 
+// 판정 샌드박스의 git 폴더 자리(엔진 judgeSandbox 에서 옮김, 3.4.1 판정 샌드박스 쓰기 범위 좁힘). 경로는 진짜 경로로 받는다.
+// - git 폴더가 작업 폴더 밖이면(따로 작업 트리의 <원래>/.git/worktrees/<이름>, 저장소 하위 폴더에서 도는 판정의 .git) 열되(색인 새로 쓰기 등) 그 설정 자리는 막는다.
+// - 원래 작업 트리 모드(git 폴더가 공통 git 폴더 그 자체)면 공통 git 폴더의 worktrees 를 통째로 막는다. 판정은 작업 트리 기록을 쓸 일이 없다.
+//   따로 작업 트리 모드는 그대로다(열린 자리는 그 작업 트리의 git 폴더 하나라 worktrees 의 다른 자리는 이미 막혀 있다)
+public func apJudgeGitPlaces(work: String, gitDir: String, commonDir: String?) -> (write: [String], deny: [String]) {
+    var write: [String] = [], deny: [String] = []
+    if !gitDir.hasPrefix(work + "/") {
+        write.append(gitDir)
+        // locked: 작업 트리 목록이 읽는 잠금 까닭 파일, objects/info/alternates·modules: 저장소 하위 폴더에서 도는 판정이 연 .git 의 다른 설정 자리
+        deny += ["config.worktree", "commondir", "gitdir", "config", "hooks", "info", "locked", "objects/info/alternates", "modules"].map { gitDir + "/" + $0 }
+    }
+    // HEAD: 판정은 가지를 바꿀 일이 없다(판정 미리 돌리기도 — 가지 보호 자리가 없는 걸음에서도 git 폴더 자리를 정하는 HEAD 를 지킨다)
+    deny.append(gitDir + "/HEAD")
+    if let c = commonDir, c == gitDir { deny.append(c + "/worktrees") }
+    return (write, deny)
+}
+
+// 막은 자리의 조상 가운데 쓰기 범위 안인 것(그 범위 뿌리 포함, 아직 없는 자리도, 3.4.1 판정 샌드박스 쓰기 범위 좁힘). 이 폴더들은 정확히 그 경로만
+// 만들기·지우기(이름 바꾸기·옮기기 포함)와 내용 쓰기를 막는다(apJudgeProfile, apJudgeLockOps). 그 폴더 자체의 시각·확장 속성·권한 쓰기는 두어
+// 뿌리에 폴더 내용을 통째로 복사하는 판정(cp -R·rsync -a 등)이 되고, 그 안의 다른 파일 쓰기(커밋 등)도 그 경로가 아니라 그대로 된다. 글롭 조각(*)은 그대로 둔다
+// 그 잠금이 막는 Seatbelt 연산: 만들기·지우기(이름 바꾸기·옮기기·바꿔치기·옮겨 오기·바로 가기·하드 링크·복제는 이 둘에 걸림)와 내용 쓰기(잠금 자리가
+// 파일일 때 — 하위 저장소·하위 모듈의 .git 파일), 2026-12-08 sandbox-exec 실측. 시각·확장 속성·권한·표지 쓰기(file-write-times·xattr·mode·flags)는 막지 않는다
+public let apJudgeLockOps = ["file-write-create", "file-write-unlink", "file-write-data"]
+public func apJudgeAncestorLocks(write: [String], denyWrite: [String]) -> [String] {
+    func trim(_ p: String) -> String { var x = p; while x.count > 1, x.hasSuffix("/") { x.removeLast() }; return x }
+    let roots = write.map(trim)
+    var out: [String] = [], seen = Set<String>()
+    for d in denyWrite.map(trim) where d.hasPrefix("/") {
+        var a = d
+        while let i = a.lastIndex(of: "/"), i > a.startIndex {
+            a = String(a[..<i])
+            guard roots.contains(where: { a == $0 || a.hasPrefix($0 + "/") }) else { continue }
+            if seen.insert(a).inserted { out.append(a) }
+        }
+    }
+    return out.sorted()
+}
+
+// 하네스 이름 꼴(3.4.1): 판정은 하네스를 쓸 일이 없으므로, 깊이·프로필을 만들 때 있던 폴더와 상관없이 어디서든 .claude 자리(그 폴더 자체와 안 모두)와
+// CLAUDE.md·CLAUDE.local.md·.mcp.json 쓰기를 막는다. APFS 는 대소문자를 가리지 않으므로 글자마다 두 꼴로 맞춘다
+private func sbAnyCase(_ s: String) -> String {
+    s.map { ch -> String in
+        let l = String(ch).lowercased(), u = String(ch).uppercased()
+        if l != u { return "[" + u + l + "]" }
+        return ch == "." ? "\\." : String(ch)
+    }.joined()
+}
+public let apJudgeHarnessPatterns: [String] = [
+    "/" + sbAnyCase(".claude") + "(/|$)",
+    "/" + sbAnyCase("CLAUDE.md") + "$",
+    "/" + sbAnyCase("CLAUDE.local.md") + "$",
+    "/" + sbAnyCase(".mcp.json") + "$",
+]
+
+// 경로 하나를 그 경로 자체에만 맞는 Seatbelt 거르개로(조상 잠금): 글롭이 없으면 (literal "…"), 있으면 (regex #"^…$")
+public func apSBPLLiteral(_ path: String) -> String? {
+    guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0 == "\"" || $0.value == 0x7f }) else { return nil }
+    if path.contains("*") { return "(regex #\"^" + sbRegexBody(path) + "$\")" }
+    return "(literal " + sbString(path.replacingOccurrences(of: "\\", with: "\\\\")) + ")"
+}
+
 // 판정이 늘 쓸 수 있는 장치 파일(출력 버리기·터미널·난수·dtrace 도우미). /dev/fd 와 터미널은 꼴로
 private let devLiterals = ["/dev/null", "/dev/zero", "/dev/tty", "/dev/dtracehelper", "/dev/random", "/dev/urandom", "/dev/stdout", "/dev/stderr"]
 
@@ -123,6 +184,13 @@ public func apJudgeProfile(_ s: APJudgeSandbox) -> (text: String, skipped: [Stri
     ]
     if let r = rule("allow file-write*", filters(s.write)) { lines.append(r) }
     if let r = rule("deny file-write*", filters(s.denyWrite)) { lines.append(";; 쓰기 범위 안에서도 막는 곳(자율주행 뿌리·하네스 자리·다른 가지·시나리오 원본 등)"); lines.append(r) }
+    let locks = apJudgeAncestorLocks(write: s.write, denyWrite: s.denyWrite).compactMap { p -> String? in
+        guard let f = apSBPLLiteral(p) else { skipped.append(p); return nil }
+        return f
+    }
+    if let r = rule("deny " + apJudgeLockOps.joined(separator: " "), locks) { lines.append(";; 막은 곳을 품은 폴더(쓰기 범위 안, 그 경로만)는 만들거나 이름을 바꾸거나 옮기거나 지우지 못하게"); lines.append(r) }
+    lines.append(";; 하네스 자리는 깊이와 상관없이 어디서든(.claude 폴더와 그 안, CLAUDE.md·CLAUDE.local.md·.mcp.json, 대소문자 모두)")
+    lines.append(rule("deny file-write*", apJudgeHarnessPatterns.map { "(regex #\"" + $0 + "\")" })!)
     if let r = rule("allow file-write*", filters([s.evidence])) { lines.append(";; 이번 증거 폴더(뒤 규칙이 이긴다)"); lines.append(r) }
     if let r = rule("deny file-read*", filters(s.denyRead)) { lines.append(";; 읽기 금지(키체인·엔진 전용 자리·올릴 글 등)"); lines.append(r) }
     lines.append("(deny network*)")

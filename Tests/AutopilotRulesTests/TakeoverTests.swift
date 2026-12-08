@@ -482,8 +482,10 @@ private func rawLine(_ o: [String: Any]) -> String { String(decoding: try! JSONS
         #expect(apTakeoverGitBlock(gitWhy: nil, drift: [], complete: true, scanWhy: nil) == nil)
         let a = apTakeoverGitBlock(gitWhy: "zz-toy 의 색인에 하위 모듈(gitlink) sub 가 있어", drift: [], complete: true, scanWhy: nil)
         #expect(a?.hasPrefix("보안: zz-toy 의 색인에 하위 모듈(gitlink) sub 가 있어 보드 탭의 claude 는 엔진의 git 보호 없이") == true)
-        let b = apTakeoverGitBlock(gitWhy: nil, drift: ["~/w/toy/sub/.git", "~/w/toy/app/.git", "~/w/toy/x/.git", "~/w/toy/y/.git"], complete: true, scanWhy: nil)
-        #expect(b == "보안: 작업 트리에 출발 때 없던(또는 설정이 바뀐) git 자리 4곳이 있어(~/w/toy/sub/.git, ~/w/toy/app/.git, ~/w/toy/x/.git 등) 이어받지 않습니다. 사람이 확인하세요")
+        let b = apTakeoverGitBlock(gitWhy: nil, drift: ["~/w/toy/.git(hook 바뀜)", "~/w/toy/app/.git(새로 생김)", "~/w/toy/x/.git(새로 생김)", "~/w/toy/y/.git(새로 생김)"], complete: true, scanWhy: nil)
+        #expect(b == "보안: 작업 트리의 git 자리 4곳이 출발 때와 달라(~/w/toy/.git(hook 바뀜), ~/w/toy/app/.git(새로 생김), ~/w/toy/x/.git(새로 생김) 등) 이어받지 않습니다. "
+                + "보드 탭의 claude 와 셸은 엔진의 git 보호 없이 그 자리에서 git 을 부릅니다. 사람이 확인하고 출발 때대로 되돌리거나(git 설정·hook·작업 트리 기록) 새로 생긴 git 자리를 치우면 다시 이어받을 수 있습니다")
+        #expect(!(b ?? "").contains("—"))
         #expect(apTakeoverGitBlock(gitWhy: nil, drift: [], complete: false, scanWhy: "30초 넘음") == "보안: 작업 트리를 다 훑지 못해(30초 넘음) 출발 때 없던 git 자리가 있을 수 있어 이어받지 않습니다")
     }
 
