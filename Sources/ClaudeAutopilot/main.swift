@@ -6436,11 +6436,11 @@ func cmdPrerun(_ args: [String]) -> Never {
 func finishWorktreeRemove(_ r: String, _ info: [String: Any], force: Bool) -> String? {
     guard let i = info[r] as? [String: Any], let w = i["work_tree"] as? String, isDir(w) else { return nil }
     let rm = gitRun(["worktree", "remove"] + (force ? ["--force"] : []) + [w], cwd: r)
-    guard rm.code == 0 else { return "작업 트리(\(w))를 지우지 못했습니다(커밋하지 않은 변경이 있을 수 있음): \(firstLine(rm.out))" }
+    guard rm.code == 0 else { return "작업 폴더(\(w))를 지우지 못했습니다(커밋하지 않은 변경이 있을 수 있음): \(firstLine(rm.out))" }
     _ = gitRun(["worktree", "prune"], cwd: r)
     let base = (w as NSString).deletingLastPathComponent
     if (try? fm.contentsOfDirectory(atPath: base))?.isEmpty == true { try? fm.removeItem(atPath: base) }
-    print("  작업 트리를 지웠습니다: \(w)")
+    print("  작업 폴더를 지웠습니다: \(w)")
     return nil
 }
 
@@ -6684,7 +6684,7 @@ func cmdFinish(_ args: [String]) -> Never {
         var bad: [String] = [], drop: [String] = [], treeNow: [APDiscardTree] = []
         for (r, x) in del {
             if let wt = checkedOut(r)[x], wt != (info[r] as? [String: Any])?["work_tree"] as? String {
-                bad.append("\(repoName(r)): \(x) 가 작업 트리(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요")
+                bad.append("\(repoName(r)): \(x) 가 작업 폴더(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요")
             }
         }
         for r in Set(del.map { $0.repo }).sorted() {
@@ -6695,12 +6695,12 @@ func cmdFinish(_ args: [String]) -> Never {
             treeNow.append(decision)
             switch decision {
             case .remove: drop.append(r)
-            case .keep(let on): print("  작업 트리를 남김: \(w)(" + (on.map { "\($0) 가 걸려 있어 다른 스토리·자율주행 가지의 작업일 수 있음" } ?? "버리는 가지가 걸려 있지 않음") + ")")
-            case .refuse(let why): bad.append("\(repoName(r)): 작업 트리(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다")
+            case .keep(let on): print("  작업 폴더를 남김: \(w)(" + (on.map { "\($0) 가 걸려 있어 다른 스토리·자율주행 가지의 작업일 수 있음" } ?? "버리는 가지가 걸려 있지 않음") + ")")
+            case .refuse(let why): bad.append("\(repoName(r)): 작업 폴더(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다")
             }
         }
         if !apDiscardTreeAgrees(expected: treeFlag, now: treeNow) {
-            bad.append("확인 글을 본 뒤 작업 트리에 걸린 가지가 바뀌어 확인 글(작업 트리 \(treeFlag == "remove" ? "지움" : "남김"))과 다르게 됩니다. 다시 보기 뒤 확인 글을 다시 보고 누릅니다")
+            bad.append("확인 글을 본 뒤 작업 폴더에 걸린 가지가 바뀌어 확인 글(작업 폴더 \(treeFlag == "remove" ? "지움" : "남김"))과 다르게 됩니다. 다시 보기 뒤 확인 글을 다시 보고 누릅니다")
         }
         if !bad.isEmpty { fail("버리지 않았습니다(아무것도 바꾸지 않음):\n" + bad.map { "  - " + $0 }.joined(separator: "\n")) }
         // 지우기 직전에 지울 가지의 머리와 지울 작업 폴더(3.4.1 이 지우기로 정한 drop 의 것만)를 다시 읽어 보드가 확인 글을 그린 값과 견준다
@@ -6785,7 +6785,7 @@ func cmdFinish(_ args: [String]) -> Never {
                 }
                 if let wt = co[x] {
                     if wt == ownWt { if !dropOwnWt.contains(r) { dropOwnWt.append(r) } }
-                    else { bad.append("\(repoName(r)): \(x) 가 작업 트리(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요") }
+                    else { bad.append("\(repoName(r)): \(x) 가 작업 폴더(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요") }
                 }
                 del.append((x, h, merged))
             }
@@ -6857,16 +6857,16 @@ func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into
         }
         // 그 자리의 HEAD 가 정말 받는 가지인가(규칙도 보지만 고정 env 로 git 에 다시 묻는다, 올리기 직전에 한 번 더)
         if p.how != "same", let wt = p.wt, gitOut(["symbolic-ref", "-q", "HEAD"], cwd: wt, env: p.pin) != "refs/heads/" + into {
-            bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))의 HEAD 가 \(into) 가 아니라 합치지 않습니다. 사람이 확인한 뒤 다시 합칩니다")
+            bad.append("\(repoName(r)): \(into) 가 걸린 작업 폴더(\(wt))의 HEAD 가 \(into) 가 아니라 합치지 않습니다. 사람이 확인한 뒤 다시 합칩니다")
         } else if p.how != "same", let wt = p.wt {
             if !(gitOut(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], cwd: wt, env: p.pin) ?? "x").isEmpty {
-                bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))에 커밋하지 않은 변경이 있어 합치지 않습니다")
+                bad.append("\(repoName(r)): \(into) 가 걸린 작업 폴더(\(wt))에 커밋하지 않은 변경이 있어 합치지 않습니다")
             } else if p.how == "ff" || p.tree != nil {
                 // 그 자리 앞으로 감기(merge --ff-only)는 들어올 파일과 같은 이름의 추적하지 않는 파일이 있으면 멈춘다 — 먼저 본다
                 let incoming = Set((gitOut(["diff", "--name-only", "--no-renames", ih, p.tree ?? sh], cwd: r) ?? "").split(separator: "\n").map(String.init))
                 let loose = (gitOut(["--no-optional-locks", "ls-files", "--others", "--exclude-standard"], cwd: wt, env: p.pin) ?? "").split(separator: "\n").map(String.init)
                 let hit = loose.filter { incoming.contains($0) }
-                if !hit.isEmpty { bad.append("\(repoName(r)): \(into) 가 걸린 작업 트리(\(wt))에 들어올 파일과 같은 이름의 추적하지 않는 파일이 있어 합치지 않습니다(\(hit.prefix(5).joined(separator: ", ")))") }
+                if !hit.isEmpty { bad.append("\(repoName(r)): \(into) 가 걸린 작업 폴더(\(wt))에 들어올 파일과 같은 이름의 추적하지 않는 파일이 있어 합치지 않습니다(\(hit.prefix(5).joined(separator: ", ")))") }
             }
         }
         plans.append(p)
@@ -6887,13 +6887,13 @@ func mergeRefs(_ label: String, _ refs: [(repo: String, branch: String)], _ into
         }
         if p.how != "same" {
             if let w = p.wt, gitOut(["symbolic-ref", "-q", "HEAD"], cwd: w, env: p.pin) != "refs/heads/" + into {
-                no("\(into) 올리기: 작업 트리(\(w))의 HEAD 가 \(into) 가 아니라 올리지 않았습니다"); continue
+                no("\(into) 올리기: 작업 폴더(\(w))의 HEAD 가 \(into) 가 아니라 올리지 않았습니다"); continue
             }
             // 서명 확인 설정(merge.verifySignatures)이 서명 프로그램을 부르지 않게 끈다(앞으로 감기만 하므로 확인할 서명이 없다)
             let up = p.wt.map { gitRun(["-c", "merge.verifySignatures=false", "merge", "--ff-only", "-q", head], cwd: $0, env: p.pin) }
                 ?? gitRun(["update-ref", "-m", "autopilot \(id): finish \(p.src) into \(into)", "refs/heads/" + into, head, p.intoHead], cwd: p.repo)
             guard up.code == 0 else { no("\(into) 올리기: \(firstLine(up.out))"); continue }
-            print("  합침: \(repoName(p.repo)) \(p.src) → \(into) (\(p.how == "ff" ? "앞으로 감기" : "병합 커밋") \(p.intoHead.prefix(7)) → \(head.prefix(7))\(p.wt == nil ? "" : ", 작업 트리도 함께"))")
+            print("  합침: \(repoName(p.repo)) \(p.src) → \(into) (\(p.how == "ff" ? "앞으로 감기" : "병합 커밋") \(p.intoHead.prefix(7)) → \(head.prefix(7))\(p.wt == nil ? "" : ", 작업 폴더도 함께"))")
         }
         out.append(["source": label, "repo": p.repo, "branch": p.src, "into": into, "how": p.how, "from": p.intoHead, "to": head, "at": r3(now())])
     }

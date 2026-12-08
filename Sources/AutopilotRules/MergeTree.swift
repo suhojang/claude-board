@@ -60,26 +60,26 @@ public enum APIntoCheckout: Equatable, Sendable {
 // 유스케이스: 저장소 repo 의 작업 트리 목록(list, git worktree list --porcelain -z 출력. 읽지 못했으면 nil)에서 into 가 걸린 자리를 확인한다.
 // records 는 출발 때 git 자리 기록(저장소 뿌리 → 기록, apPrepGitCheck ③)
 public func apIntoCheckout(repo: String, into: String, list: String?, world: APPrepGitWorld, records: [String: APGitRecord] = [:], home: String) -> APIntoCheckout {
-    guard let list else { return .unknown(path: nil, why: "작업 트리 목록(git worktree list)을 읽지 못해") }
+    guard let list else { return .unknown(path: nil, why: "작업 폴더 목록(git worktree list)을 읽지 못해") }
     let hits = apParseWorktreeList(list).filter { $0.branch == into }
     guard let first = hits.first else { return .none }
     if hits.count > 1 {
-        return .unknown(path: nil, why: "작업 트리 \(hits.count)곳(\(hits.map { apPrepShortPath($0.path, home: home) }.joined(separator: ", ")))에 함께 걸려 있어")
+        return .unknown(path: nil, why: "작업 폴더 \(hits.count)곳(\(hits.map { apPrepShortPath($0.path, home: home) }.joined(separator: ", ")))에 함께 걸려 있어")
     }
     let w = first.path
     // 그 자리(진짜 경로)가 목록에 한 번만 나와야 한다(다른 항목이 같은 자리를 다른 가지로 말하면 어느 쪽인지 모른다)
     let wReal = world.real(w) ?? w
     let same = apParseWorktreeList(list).filter { (world.real($0.path) ?? $0.path) == wReal }.count
-    if same > 1 { return .unknown(path: w, why: "같은 자리가 작업 트리 목록에 \(same)번 나와") }
+    if same > 1 { return .unknown(path: w, why: "같은 자리가 작업 폴더 목록에 \(same)번 나와") }
     let own = apPrepGitCheck(repo, world: world, records: records, home: home)
     guard own.block == nil, let common = own.commonDir else {
         return .unknown(path: w, why: "저장소(\(apPrepShortPath(repo, home: home)))의 git 자리 확인을 지나지 못해")
     }
     let c = apPrepGitCheck(w, world: world, records: records, home: home)
     if let why = c.block { return .unknown(path: w, why: why) }
-    guard let top = c.top else { return .unknown(path: w, why: "없는 자리이거나 git 작업 트리가 아니라") }
-    guard top == (world.real(w) ?? w) else { return .unknown(path: w, why: "작업 트리 뿌리가 아니라") }
-    guard c.commonDir == common else { return .unknown(path: w, why: "이 저장소(\(apPrepShortPath(repo, home: home)))의 작업 트리가 아니라") }
+    guard let top = c.top else { return .unknown(path: w, why: "없는 자리이거나 git 작업 폴더가 아니라") }
+    guard top == (world.real(w) ?? w) else { return .unknown(path: w, why: "작업 폴더 뿌리가 아니라") }
+    guard c.commonDir == common else { return .unknown(path: w, why: "이 저장소(\(apPrepShortPath(repo, home: home)))의 작업 폴더가 아니라") }
     // 고정할 git 폴더의 HEAD 가 정말 받는 가지여야 한다 — 목록의 가지 줄만 믿으면 다른 가지가 걸린 자리를 받는 가지 자리로 보고 그 자리에서 올릴 수 있다.
     // 엔진은 올리기 직전에 같은 고정 env 로 symbolic-ref 를 다시 본다
     guard let g = c.gitDir, world.isFile(g + "/HEAD"), world.text(g + "/HEAD")?.trimmingCharacters(in: .whitespacesAndNewlines) == "ref: refs/heads/" + into else {
@@ -91,8 +91,8 @@ public func apIntoCheckout(repo: String, into: String, list: String?, world: APP
 // 모름의 문장(보드 잠금 까닭·엔진 거절 글이 앞뒤를 붙인다)
 // 자리를 모르면(목록을 못 읽음·두 곳 이상) 주어를 받는 가지로
 public func apIntoUnknownText(into: String, path: String?, why: String, home: String) -> String {
-    guard let path else { return "받는 가지 \(into) 는 \(why) 그 작업 트리를 확인하지 못했습니다" }
-    return "받는 가지 \(into) 가 걸린 작업 트리(\(apPrepShortPath(path, home: home)))는 \(why) 확인하지 못했습니다"
+    guard let path else { return "받는 가지 \(into) 는 \(why) 그 작업 폴더를 확인하지 못했습니다" }
+    return "받는 가지 \(into) 가 걸린 작업 폴더(\(apPrepShortPath(path, home: home)))는 \(why) 확인하지 못했습니다"
 }
 
 // 합치기 미리 보기의 받는 가지 작업 트리 상태. needed 는 합칠 것이 있는가(이미 들어 있으면 그 자리를 보지 않는다).
@@ -124,10 +124,10 @@ public enum APTreeHead: Equatable, Sendable {
     case unknown(String)    // 목록을 읽지 못함 등("…해"·"…라" 꼴)
 }
 public func apTreeHead(path: String, list: String?, world: APPrepGitWorld) -> APTreeHead {
-    guard let list else { return .unknown("작업 트리 목록(git worktree list)을 읽지 못해") }
+    guard let list else { return .unknown("작업 폴더 목록(git worktree list)을 읽지 못해") }
     let want = world.real(path) ?? path
     let hits = apParseWorktreeList(list).filter { (world.real($0.path) ?? $0.path) == want }
-    guard hits.count <= 1 else { return .unknown("같은 자리가 작업 트리 목록에 \(hits.count)번 나와") }
+    guard hits.count <= 1 else { return .unknown("같은 자리가 작업 폴더 목록에 \(hits.count)번 나와") }
     guard let e = hits.first else { return .notTree }
     return e.branch.map { .branch($0) } ?? .detached
 }
@@ -163,11 +163,11 @@ public func apDiscardTreeText(path: String, decision: APDiscardTree, dirty: Int?
     case .remove:
         let d = dirty.map { $0 == 0 ? "그 안에 커밋하지 않은 변경은 없습니다(무시하는 파일은 세지 않음)." : "그 안의 커밋하지 않은 변경 \($0)개도 함께 사라집니다." }
             ?? "그 안에 커밋하지 않은 변경이 있는지 확인하지 못했습니다(있으면 함께 사라집니다)."
-        return "작업 트리(\(w))도 지웁니다. " + d
+        return "작업 폴더(\(w))도 지웁니다. " + d
     case .keep(let b):
         let d = (dirty ?? 0) > 0 ? " 그 안의 커밋하지 않은 변경 \(dirty ?? 0)개도 그대로 둡니다." : ""
-        return "작업 트리(\(w))는 " + (b.map { "지금 \($0) 가 걸려 있어" } ?? "버리는 가지가 걸려 있지 않아") + " 남깁니다." + d
+        return "작업 폴더(\(w))는 " + (b.map { "지금 \($0) 가 걸려 있어" } ?? "버리는 가지가 걸려 있지 않아") + " 남깁니다." + d
     case .refuse(let why):
-        return "작업 트리(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다. 엔진이 버리지 않습니다."
+        return "작업 폴더(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다. 엔진이 버리지 않습니다."
     }
 }

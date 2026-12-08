@@ -53,8 +53,8 @@ private let discardRows: [DiscardTreeRow] = [
     .init(note: "자율주행 가지 버리기(보통 따로 작업 트리): 지움", head: .branch("autopilot/r1"), discarding: ["autopilot/r1"], want: .remove),
     .init(note: "떨어진 HEAD: 남김", head: .detached, discarding: ["autopilot/r1"], want: .keep(nil)),
     .init(note: "작업 트리 목록에 없는 폴더: 남김", head: .notTree, discarding: ["autopilot/r1"], want: .keep(nil)),
-    .init(note: "걸린 것을 읽지 못함: 아무것도 지우지 않음", head: .unknown("작업 트리 목록(git worktree list)을 읽지 못해"), discarding: ["autopilot/r1"],
-          want: .refuse("작업 트리 목록(git worktree list)을 읽지 못해")),
+    .init(note: "걸린 것을 읽지 못함: 아무것도 지우지 않음", head: .unknown("작업 폴더 목록(git worktree list)을 읽지 못해"), discarding: ["autopilot/r1"],
+          want: .refuse("작업 폴더 목록(git worktree list)을 읽지 못해")),
 ]
 
 @Suite("자율주행 합치기·버리기 작업 트리 판정(3.4.1)") struct MergeTreeTests {
@@ -96,8 +96,8 @@ private let discardRows: [DiscardTreeRow] = [
         #expect(apTreeHead(path: "/h/link/a", list: list, world: f) == .branch("feat/T-2"), "진짜 경로로 견준다")
         #expect(apTreeHead(path: "/h/.claude-board/worktrees/r1/a", list: worktreeListZ([("/h/.claude-board/worktrees/r1/a", nil)]), world: f) == .detached)
         #expect(apTreeHead(path: "/h/.claude-board/worktrees/r1/a", list: worktreeListZ([("/w/a", "dev")]), world: f) == .notTree)
-        #expect(apTreeHead(path: "/w/a", list: nil, world: f) == .unknown("작업 트리 목록(git worktree list)을 읽지 못해"))
-        #expect(apTreeHead(path: "/w/a", list: worktreeListZ([("/w/a", "dev"), ("/w/a", "x")]), world: f) == .unknown("같은 자리가 작업 트리 목록에 2번 나와"))
+        #expect(apTreeHead(path: "/w/a", list: nil, world: f) == .unknown("작업 폴더 목록(git worktree list)을 읽지 못해"))
+        #expect(apTreeHead(path: "/w/a", list: worktreeListZ([("/w/a", "dev"), ("/w/a", "x")]), world: f) == .unknown("같은 자리가 작업 폴더 목록에 2번 나와"))
     }
 
     @Test("버리기에서 엔진 작업 트리를 어떻게 할지", arguments: discardRows)
@@ -130,14 +130,14 @@ private let discardRows: [DiscardTreeRow] = [
     func 확인글() {
         let w = "/h/.claude-board/worktrees/r1/a"
         let rows: [(APDiscardTree, Int?, String)] = [
-            (.remove, 0, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경은 없습니다(무시하는 파일은 세지 않음)."),
-            (.remove, 3, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안의 커밋하지 않은 변경 3개도 함께 사라집니다."),
-            (.remove, nil, "작업 트리(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경이 있는지 확인하지 못했습니다(있으면 함께 사라집니다)."),
-            (.keep("feat/T-2"), 2, "작업 트리(~/.claude-board/worktrees/r1/a)는 지금 feat/T-2 가 걸려 있어 남깁니다. 그 안의 커밋하지 않은 변경 2개도 그대로 둡니다."),
-            (.keep("feat/T-2"), 0, "작업 트리(~/.claude-board/worktrees/r1/a)는 지금 feat/T-2 가 걸려 있어 남깁니다."),
-            (.keep(nil), nil, "작업 트리(~/.claude-board/worktrees/r1/a)는 버리는 가지가 걸려 있지 않아 남깁니다."),
-            (.refuse("작업 트리 목록(git worktree list)을 읽지 못해"), nil,
-             "작업 트리(~/.claude-board/worktrees/r1/a)는 작업 트리 목록(git worktree list)을 읽지 못해 무엇이 걸려 있는지 확인하지 못했습니다. 엔진이 버리지 않습니다."),
+            (.remove, 0, "작업 폴더(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경은 없습니다(무시하는 파일은 세지 않음)."),
+            (.remove, 3, "작업 폴더(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안의 커밋하지 않은 변경 3개도 함께 사라집니다."),
+            (.remove, nil, "작업 폴더(~/.claude-board/worktrees/r1/a)도 지웁니다. 그 안에 커밋하지 않은 변경이 있는지 확인하지 못했습니다(있으면 함께 사라집니다)."),
+            (.keep("feat/T-2"), 2, "작업 폴더(~/.claude-board/worktrees/r1/a)는 지금 feat/T-2 가 걸려 있어 남깁니다. 그 안의 커밋하지 않은 변경 2개도 그대로 둡니다."),
+            (.keep("feat/T-2"), 0, "작업 폴더(~/.claude-board/worktrees/r1/a)는 지금 feat/T-2 가 걸려 있어 남깁니다."),
+            (.keep(nil), nil, "작업 폴더(~/.claude-board/worktrees/r1/a)는 버리는 가지가 걸려 있지 않아 남깁니다."),
+            (.refuse("작업 폴더 목록(git worktree list)을 읽지 못해"), nil,
+             "작업 폴더(~/.claude-board/worktrees/r1/a)는 작업 폴더 목록(git worktree list)을 읽지 못해 무엇이 걸려 있는지 확인하지 못했습니다. 엔진이 버리지 않습니다."),
         ]
         for (d, dirty, want) in rows {
             let t = apDiscardTreeText(path: w, decision: d, dirty: dirty, home: "/h")
