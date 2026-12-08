@@ -1149,8 +1149,11 @@ func gitPlaceDigest(_ p: String, budget: inout Int, root: Bool = false, scope: [
                         if !ls.isEmpty { lines.append(label + "/config.worktree\tcode:" + sha256(Data(ls.joined(separator: "\n").utf8))); cost += 1 }
                     } else { add(label + "/config.worktree", e + "/config.worktree") }
                 }
-                if lstat(e + "/commondir", &fs) == 0, !apWorktreeCommondirStandard(EnginePrepGitWorld().text(e + "/commondir")) { add(label + "/commondir", e + "/commondir") }
+                // commondir 가 없거나 보통 파일이 아니거나 ../.. 가 아니면 본다(없으면 git 이 그 기록 폴더를 공통 git 폴더로 써서 그 안의 config 를 읽는다)
+                if !apWorktreeCommondirStandard(EnginePrepGitWorld().text(e + "/commondir")) { add(label + "/commondir", e + "/commondir") }
                 if lstat(e + "/locked", &fs) == 0, fs.st_mode & S_IFMT != S_IFREG { add(label + "/locked", e + "/locked") }
+                // 보통 작업 트리 기록에는 없는 config·hooks(commondir 가 있으면 git 이 읽지 않지만, 생기면 본다 — 받침)
+                for f in ["config", "hooks"] where lstat(e + "/" + f, &fs) == 0 { add(label + "/" + f, e + "/" + f) }
             }
             if names.count > 256 { lines.append("worktrees/…\t\(names.count)"); full = false }
         } else {
@@ -3262,8 +3265,9 @@ final class Engine {
         var seen = b["git_places_changed"] as? [[String: Any]] ?? []
         var found: [String] = []
         let scan = (places: rootKnown(scan0.places, base), complete: scan0.complete, why: scan0.why)
-        for (p, d) in scan.places.sorted(by: { $0.key < $1.key }) where base[p] != d {
-            guard !seen.contains(where: { $0["path"] as? String == p && $0["digest"] as? String == d }) else { continue }
+        // 견주기는 지문의 견줄 몫만(apGitPlaceCore: 갈래 글은 보일 글 만들 때만)
+        for (p, d) in scan.places.sorted(by: { $0.key < $1.key }) where apGitPlaceCore(base[p]) != apGitPlaceCore(d) {
+            guard !seen.contains(where: { $0["path"] as? String == p && apGitPlaceCore($0["digest"] as? String) == apGitPlaceCore(d) }) else { continue }
             seen.append(["path": p, "digest": d, "change": base[p] == nil ? "new" : "changed", "when": when, "at": r3(now())])
             found.append(gitDriftLabel(p, base[p], d))
         }
@@ -3280,7 +3284,7 @@ final class Engine {
         if !scan.complete, (last?["complete"] as? Bool ?? true) || (last?["why"] as? String) != why {
             event("engine", "보안: \(when) 작업 트리를 다 훑지 못했습니다(\(scan.why ?? "?")). 출발 때 없던 git 자리가 있을 수 있는 것으로 봅니다. 그 작업 트리의 하위 폴더에서 git 을 돌리기 전에 사람이 확인하세요.")
         }
-        let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { gitDriftLabel($0, base[$0], scan.places[$0]) }
+        let drift = scan.places.keys.filter { apGitPlaceCore(base[$0]) != apGitPlaceCore(scan.places[$0]) }.sorted().map { gitDriftLabel($0, base[$0], scan.places[$0]) }
         return (drift, scan.complete && late == nil, why.isEmpty ? nil : why)
     }
     // 바뀐 git 자리 한 곳의 보일 글: 홈은 ~ 로 줄이고 무엇이 바뀌었는지(규칙 apGitPlaceChange)
@@ -3303,7 +3307,7 @@ final class Engine {
         guard let base = br["git_places"] as? [String: String], br["git_places_late"] == nil else { return ([], false, "출발 때 기록 없음") }
         let s0 = gitPlaces(repos.map(wt), scope: gitWatchScope)
         let scan = (places: rootKnown(s0.places, base), complete: s0.complete, why: s0.why)
-        let drift = scan.places.keys.filter { base[$0] != scan.places[$0] }.sorted().map { gitDriftLabel($0, base[$0], scan.places[$0]) }
+        let drift = scan.places.keys.filter { apGitPlaceCore(base[$0]) != apGitPlaceCore(scan.places[$0]) }.sorted().map { gitDriftLabel($0, base[$0], scan.places[$0]) }
         return (drift, scan.complete, scan.why)
     }
     // 이어받기 전 git 막기(⑫-8 보안 검토 고침, HIGH): 엔진이 자기 claude 앞에 두는 unitGitOK 와 같은 확인을 이 단위 작업 폴더와 모든 저장소에 —
