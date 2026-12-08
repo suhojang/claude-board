@@ -1099,8 +1099,9 @@ func modelFileData(_ p: String) -> Data? {
     return nil
 }
 // git 꼴 자리 하나의 지문과 본 파일 수(훑기 상한에 센다). 폴더가 아니면(.git 파일·링크·FIFO 등) 그 표지 하나.
-// root(작업 트리 뿌리의 .git, 원래 작업 트리 모드): 사람이 같은 저장소의 다른 작업 트리에서 하는 일로 바뀌는 칸은 빼고 본다(규칙 apGitCodeConfigLines·
-// apRootWorktreeWatched, 3.4.1) — 설정은 코드를 부를 수 있는 키만, 작업 트리 기록은 그 자리가 scope(이 실행이 쓸 수 있는 자리) 안인 것만
+// root(작업 트리 뿌리의 .git, 원래 작업 트리 모드): 사람이 같은 저장소의 다른 작업 트리에서 하는 일로 바뀌는 칸은 빼고 본다(규칙 apGitWatchedConfigLines·
+// apRootWorktreeWatched, 3.4.1) — 설정은 흔히 바뀌는 무해한 키만 빼고, 작업 트리 기록은 그 자리가 scope(이 실행이 쓸 수 있는 자리) 안이면 통째로,
+// 밖이면 더하고 치우는 것은 빼고 그 안에 코드를 부를 수 있는 것이 생긴 것만
 func gitPlaceDigest(_ p: String, budget: inout Int, root: Bool = false, scope: [String] = []) -> (digest: String, cost: Int, full: Bool) {
     var st = stat()
     guard lstat(p, &st) == 0 else { return ("none", 1, true) }
@@ -1108,10 +1109,10 @@ func gitPlaceDigest(_ p: String, budget: inout Int, root: Bool = false, scope: [
     var lines: [String] = [], cost = 0, full = true
     func add(_ label: String, _ path: String) { let m = fileMark(path, budget: &budget); lines.append(label + "\t" + m.mark); cost += 1; full = full && m.full }
     for f in ["config", "config.worktree", "info/attributes", "commondir", "gitdir", "objects/info/alternates"] {
-        // 뿌리 설정 파일은 git 이 해석한 대로 읽어(--no-includes, 저장소를 찾지 않음) 코드를 부를 수 있는 키만. 보통 파일이 아니거나 git 이 읽지 못하면
-        // 파일 표지 그대로(출발 때 "code:" 와 달라 바뀜으로 잡힌다, 닫힌 쪽)
+        // 뿌리 설정 파일은 git 이 해석한 대로 읽어(--no-includes, 저장소를 찾지 않음) 흔히 바뀌는 무해한 키만 빼고. 보통 파일이 아니거나 git 이 읽지
+        // 못하면 파일 표지 그대로(출발 때 "code:" 와 달라 바뀜으로 잡힌다, 닫힌 쪽)
         if root, f == "config" || f == "config.worktree", let es = EnginePrepGitWorld().config(p + "/" + f) {
-            lines.append(f + "\tcode:" + sha256(Data(apGitCodeConfigLines(es).joined(separator: "\n").utf8))); cost += 1
+            lines.append(f + "\tcode:" + sha256(Data(apGitWatchedConfigLines(es).joined(separator: "\n").utf8))); cost += 1
         } else {
             add(f, p + "/" + f)
         }
@@ -1132,8 +1133,24 @@ func gitPlaceDigest(_ p: String, budget: inout Int, root: Bool = false, scope: [
     if root, lstat(p + "/worktrees", &ws) == 0 {
         if ws.st_mode & S_IFMT == S_IFDIR {
             let names = ((try? fm.contentsOfDirectory(atPath: p + "/worktrees")) ?? []).sorted()
-            for w in names.prefix(256) where apRootWorktreeWatched(paths: worktreeTargets(p + "/worktrees/" + w), scope: scope) {
-                for f in ["gitdir", "locked", "commondir", "config.worktree"] { add("worktrees/\(w)/\(f)", p + "/worktrees/\(w)/\(f)") }
+            for w in names.prefix(256) {
+                let e = p + "/worktrees/" + w, label = "worktrees/\(w)"
+                var es = stat()
+                guard lstat(e, &es) == 0, es.st_mode & S_IFMT == S_IFDIR else { add(label, e); continue }   // 기록 자리가 폴더가 아니면 그 표지
+                if apRootWorktreeWatched(paths: worktreeTargets(e), scope: scope) {
+                    for f in ["gitdir", "locked", "commondir", "config.worktree"] { add(label + "/" + f, e + "/" + f) }
+                    continue
+                }
+                // 이 실행 밖을 가리키는 기록: 더하고 치우는 것은 보지 않고, 코드를 부를 수 있는 것이 생기면 본다(없으면 줄이 없다)
+                var fs = stat()
+                if lstat(e + "/config.worktree", &fs) == 0 {
+                    if let cfg = EnginePrepGitWorld().config(e + "/config.worktree") {
+                        let ls = apGitWatchedConfigLines(cfg)
+                        if !ls.isEmpty { lines.append(label + "/config.worktree\tcode:" + sha256(Data(ls.joined(separator: "\n").utf8))); cost += 1 }
+                    } else { add(label + "/config.worktree", e + "/config.worktree") }
+                }
+                if lstat(e + "/commondir", &fs) == 0, !apWorktreeCommondirStandard(EnginePrepGitWorld().text(e + "/commondir")) { add(label + "/commondir", e + "/commondir") }
+                if lstat(e + "/locked", &fs) == 0, fs.st_mode & S_IFMT != S_IFREG { add(label + "/locked", e + "/locked") }
             }
             if names.count > 256 { lines.append("worktrees/…\t\(names.count)"); full = false }
         } else {

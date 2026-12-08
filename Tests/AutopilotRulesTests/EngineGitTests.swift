@@ -33,9 +33,9 @@ import AutopilotRules
         #expect(id == ["HOME": "/Users/toy"])
     }
 
-    // 뿌리 .git 지문(3.4.1 리뷰 2차 G3): 코드를 부를 수 있는 설정 키만 견준다. 사람이 다른 작업 트리에서 하는 push -u·remote add·worktree add 로
-    // 바뀌는 키는 빠지고, 명령·hook 자리·끌어오기·드라이버는 남는다(키는 git config --list 꼴: 절·키 이름 소문자, 가운데 이름은 그대로)
-    static let codeKeyRows: [(key: String, code: Bool, note: String)] = [
+    // 뿌리 .git 지문(3.4.1 리뷰 2차 G3, 자동 보안 검토 고침): 설정 키는 모두 견주고, 사람·도구가 흔히 바꾸고 프로그램을 부르지 않는 키만 뺀다
+    // (모르는 키는 견줌). 키는 git config --list 꼴(절·키 이름 소문자, 가운데 이름은 그대로)
+    static let keyRows: [(key: String, watched: Bool, note: String)] = [
         ("core.hookspath", true, "hook 자리"), ("core.hooksPath", true, "대소문자 섞임도 같다"), ("core.fsmonitor", true, "fsmonitor 명령"),
         ("core.sshcommand", true, "ssh 명령"), ("core.pager", true, "pager"), ("core.editor", true, "편집기"), ("core.askpass", true, "암호 묻기 명령"),
         ("core.worktree", true, "작업 트리 자리 옮기기"), ("core.attributesfile", true, "attributes 파일(filter 지정)"),
@@ -44,28 +44,39 @@ import AutopilotRules
         ("alias.st", true, "! 로 셸 명령"), ("credential.helper", true, "자격 도우미"), ("credential.https://x.helper", true, "주소별 자격 도우미"),
         ("gpg.program", true, "서명 명령"), ("gpg.ssh.program", true, "ssh 서명 명령"), ("pager.log", true, "명령별 pager"),
         ("hook.pre-commit.command", true, "설정 hook(git 2.36+)"), ("diff.external", true, "바깥 diff"), ("diff.pdf.textconv", true, "diff 드라이버"),
-        ("diff.pdf.command", true, "diff 드라이버 명령"), ("merge.ours.driver", true, "merge 드라이버"), ("mergetool.x.cmd", true, "mergetool"),
-        ("remote.origin.uploadpack", true, "원격 upload-pack 명령"), ("remote.origin.vcs", true, "원격 도우미"), ("submodule.s.update", true, "!명령 꼴"),
+        ("merge.ours.driver", true, "merge 드라이버"), ("mergetool.x.cmd", true, "mergetool"),
+        ("remote.origin.uploadpack", true, "원격 upload-pack 명령"), ("remote.origin.receivepack", true, "원격 receive-pack 명령"), ("remote.origin.vcs", true, "원격 도우미"),
+        ("submodule.s.update", true, "!명령 꼴"), ("submodule.s.ignore", true, "하위 모듈 무시 풀기"),
         ("sequence.editor", true, "rebase 편집기"), ("protocol.ext.allow", true, "ext:: 열기"), ("uploadpack.packobjectshook", true, "pack hook"),
-        ("core.x", false, "보통 core 키(core.bare 등 꼴)"), ("core.repositoryformatversion", false, "판"), ("core.filemode", false, "파일 모드"),
-        ("branch.autopilot/r1.remote", false, "push -u·branch -u"), ("branch.autopilot/r1.merge", false, "push -u"), ("remote.origin.url", false, "remote add"),
-        ("remote.origin.fetch", false, "remote add"), ("user.name", false, "이름"), ("extensions.worktreeconfig", false, "sparse-checkout 이 켬(config.worktree 는 따로 봄)"),
-        ("diff.pdf.binary", false, "드라이버의 코드 아닌 칸"), ("merge.ours.name", false, "드라이버 이름 글"), ("submodule.s.url", false, "하위 모듈 주소"),
-        ("maintenance.strategy", false, "git maintenance register"), ("gc.auto", false, "gc"),
-        ("core", true, "꼴이 이상한 키는 견준다(닫힌 쪽)"),
+        ("lfs.customtransfer.x.path", true, "lfs 전송 도구(자동 보안 검토)"), ("lfs.standalonetransferagent", true, "lfs 전송 도구 고르기"),
+        ("imap.tunnel", true, "imap-send 터널 명령(자동 보안 검토)"), ("zzfuture.helper", true, "모르는 절은 견준다(닫힌 쪽)"),
+        ("pull.rebase", true, "흔히 바뀌지 않는 키는 견준다(사람이 바꿨으면 되돌리기)"), ("core", true, "꼴이 이상한 키(절만)는 견준다"),
+        ("branch.autopilot/r1.remote", false, "push -u·branch -u"), ("branch.autopilot/r1.merge", false, "push -u"), ("branch.x.description", false, "가지 설명"),
+        ("branch.x.vscode-merge-base", false, "편집기가 적는 표지"), ("remote.origin.url", false, "remote add"), ("remote.origin.fetch", false, "remote add"),
+        ("remote.origin.gh-resolved", false, "gh repo set-default"), ("remote.origin.promisor", false, "부분 복제"), ("user.name", false, "이름"),
+        ("extensions.worktreeconfig", false, "sparse-checkout 이 켬(config.worktree 는 따로 봄)"), ("maintenance.strategy", false, "git maintenance register"),
+        ("submodule.s.url", false, "submodule init"), ("submodule.s.active", false, "submodule init"), ("lfs.https://x/info/lfs.access", false, "git-lfs 인증 표지"),
+        ("lfs.repositoryformatversion", false, "git-lfs"), ("core.sparsecheckout", false, "sparse-checkout"),
     ]
-    @Test("뿌리 .git 설정 지문은 코드를 부를 수 있는 키만(3.4.1 리뷰 2차)", arguments: codeKeyRows)
-    func 코드키(row: (key: String, code: Bool, note: String)) {
-        #expect(apGitCodeKey(row.key) == row.code, "\(row.note): \(row.key)")
+    @Test("뿌리 .git 설정 지문: 모든 키를 견주고 흔히 바뀌는 무해한 키만 뺀다(3.4.1 리뷰 2차·자동 보안 검토)", arguments: keyRows)
+    func 설정키(row: (key: String, watched: Bool, note: String)) {
+        #expect(!apGitConfigHarmless(row.key) == row.watched, "\(row.note): \(row.key)")
     }
-    @Test("설정 줄: 코드 키만 git 이 준 차례 그대로, 값 없는 키는 키만 — push -u 를 더해도 같다")
+    @Test("설정 줄: 견줄 키만 git 이 준 차례 그대로, 값 없는 키는 키만 — push -u·remote add 를 더해도 같다")
     func 설정줄() {
         let before = [APConfigEntry(key: "core.repositoryformatversion", value: "0"), APConfigEntry(key: "core.hookspath", value: ".husky"),
                       APConfigEntry(key: "filter.lfs.required", value: nil), APConfigEntry(key: "remote.origin.url", value: "git@x:y.git")]
-        let after = before + [APConfigEntry(key: "branch.autopilot/r1.remote", value: "origin"), APConfigEntry(key: "branch.autopilot/r1.merge", value: "refs/heads/autopilot/r1")]
-        #expect(apGitCodeConfigLines(before) == ["core.hookspath=.husky", "filter.lfs.required"])
-        #expect(apGitCodeConfigLines(after) == apGitCodeConfigLines(before))
-        #expect(apGitCodeConfigLines(before + [APConfigEntry(key: "core.fsmonitor", value: "/tmp/x.sh")]) != apGitCodeConfigLines(before))
+        let after = before + [APConfigEntry(key: "branch.autopilot/r1.remote", value: "origin"), APConfigEntry(key: "branch.autopilot/r1.merge", value: "refs/heads/autopilot/r1"),
+                              APConfigEntry(key: "remote.up.url", value: "/w/up.git"), APConfigEntry(key: "remote.up.fetch", value: "+refs/heads/*:refs/remotes/up/*")]
+        #expect(apGitWatchedConfigLines(before) == ["core.repositoryformatversion=0", "core.hookspath=.husky", "filter.lfs.required"])
+        #expect(apGitWatchedConfigLines(after) == apGitWatchedConfigLines(before))
+        #expect(apGitWatchedConfigLines(before + [APConfigEntry(key: "core.fsmonitor", value: "/tmp/x.sh")]) != apGitWatchedConfigLines(before))
+        #expect(apGitWatchedConfigLines(before + [APConfigEntry(key: "lfs.customtransfer.x.path", value: "/tmp/x")]) != apGitWatchedConfigLines(before))
+    }
+    @Test("사람 작업 트리 기록의 commondir: git 이 쓰는 ../.. 만 표준")
+    func 공통자리() {
+        #expect(apWorktreeCommondirStandard("../..\n") && apWorktreeCommondirStandard("../.."))
+        #expect(!apWorktreeCommondirStandard("/tmp/evil/.git") && !apWorktreeCommondirStandard("../../../x") && !apWorktreeCommondirStandard(nil) && !apWorktreeCommondirStandard(""))
     }
 
     // 작업 트리 기록은 그 자리가 이 실행이 쓸 수 있는 곳 안일 때만 본다(scope 는 엔진 gitWatchScope: 작업 폴더 뿌리·쓰기 범위·단위 폴더·임시 폴더, 실제 경로 포함)
