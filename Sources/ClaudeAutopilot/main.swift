@@ -6834,8 +6834,10 @@ func cmdFinish(_ args: [String]) -> Never {
         }
         for (r, x) in del where branchExists(r, x) {
             // 지울 머리: 지우기 직전에 다시 읽어 보드가 본 값과 견준 머리(N1), 손 명령이면 지금 읽은 머리. 그 머리일 때만 지운다(deleteBranchAt)
-            let h = verified[APRefKey(repo: r, branch: x)] ?? headOf(r, "refs/heads/" + x) ?? ""
-            let c = deleteBranchAt(r, x, h, why: "autopilot \(id): discard \(label)")
+            // 리뷰 S4: 보드가 본 값이 있으면 다시 견준 머리(verified)만 — 견줄 때 없던 가지가 그사이 생겼으면 지우지 않는다
+            let h = seen != nil ? (verified[APRefKey(repo: r, branch: x)] ?? "") : (headOf(r, "refs/heads/" + x) ?? "")
+            let c = h.isEmpty && seen != nil ? (code: Int32(1), out: "확인 글을 그린 뒤 생긴 가지라 지우지 않았습니다")
+                : deleteBranchAt(r, x, h, why: "autopilot \(id): discard \(label)")
             print(c.code == 0 ? "  지움: \(repoName(r)) \(x) (\(h.prefix(7)))" : "  지우지 못함: \(repoName(r)) \(x): \(firstLine(c.out))")
             // 무엇을 적을지는 규칙 apDiscardRows(AutopilotRules/Branches.swift)
             let row = apDiscardRows(source: label, repo: r, branch: x, fate: c.code == 0 ? .deleted(head: h) : .failed(firstLine(c.out)),
