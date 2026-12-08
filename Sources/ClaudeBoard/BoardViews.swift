@@ -267,7 +267,8 @@ struct UsagePanel: View {
                     Text(l.label).boardFont(12, weight: .semibold).lineLimit(1).layoutPriority(1)
                     Spacer(minLength: 4)
                     if let line = stoplines?[l.id] {
-                        Text("멈출 선 \(Int(line.rounded()))%").boardFont(10.5).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        Text("한도선 \(Int(line.rounded()))%").boardFont(10.5).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                            .hint("자율주행 한도선: 사용량이 이 선을 넘으면 새 할 일을 시작하지 않고 쉽니다(지금 할 일은 마칩니다)")
                     }
                     EverySecond { now in
                         Text(resetText(l.resets, now)).boardFont(10.5).foregroundStyle(.secondary)
@@ -328,7 +329,7 @@ struct CompactLimit: View {
                 .foregroundStyle(c)
                 .contentTransition(.numericText())
         }
-        .hint("\(limit.label) \(Int(limit.pct.rounded()))% · \(resetText(limit.resets, ticker.now))" + (stopline.map { " · 자율주행 멈출 선 \(Int($0.rounded()))%" } ?? ""))
+        .hint("\(limit.label) \(Int(limit.pct.rounded()))% · \(resetText(limit.resets, ticker.now))" + (stopline.map { " · 자율주행 한도선 \(Int($0.rounded()))%" } ?? ""))
     }
 }
 
@@ -1416,7 +1417,7 @@ struct GroupCard: View {
             .contextMenu {
                 Button(pinned ? "상단 고정 풀기" : "상단에 고정", action: togglePin)
                 // 이 경로를 작업 경로로 채운 자율주행 출발 준비(와이어프레임 보드 본체 ②, 2단계 5-2b)
-                Button("이 경로에서 자율주행…") { APStart.shared.open(at: g.id) }
+                Button("이 경로에서 자율주행…") { APStart.shared.openAsking(at: g.id) }
                 Button("목록에서 지우기", role: .destructive, action: remove)
             }
             .accessibilityIdentifier("group-head-\(g.name)")

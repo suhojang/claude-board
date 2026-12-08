@@ -712,7 +712,8 @@ public enum APFixNext: Equatable, Sendable {
 // 다음 고치기 차례를 열까: 지금 확인된 지적(탐침·반례)이 없으면 멈추고, 2번을 다 썼으면 멈춘다
 public func apFixNext(roundsDone: Int, confirmedNow: Int) -> APFixNext {
     if confirmedNow == 0 { return .stop(roundsDone == 0 ? "확인된 지적이 없습니다" : "고친 뒤 새로 확인된 지적이 없어 멈춥니다") }
-    if roundsDone >= apFixRoundMax { return .stop("판정 고치기 \(apFixRoundMax)번을 다 썼습니다. 남은 지적은 카드 답(그대로·빼기)으로 정합니다") }
+    // 멈춤 까닭은 보드 출발 전 질문 칸에만 보인다(화면 낱말, 2차 단계 3: 판정 고치기 → 확인 방법 고치기, 카드 → 질문)
+    if roundsDone >= apFixRoundMax { return .stop("확인 방법 고치기 \(apFixRoundMax)번을 다 썼습니다. 남은 지적은 질문 답(그대로·빼기)으로 정합니다") }
     return .offer(round: roundsDone + 1)
 }
 

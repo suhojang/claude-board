@@ -234,6 +234,16 @@ public func apPrepGitCheck(_ path: String, world: APPrepGitWorld, records: [Stri
     return r
 }
 
+// 결과 리뷰가 작업 폴더에서 git status·rev-list 를 돌릴 때 박는 env(2026-12-07 2차 최종 검토 B1 의 보안 검토 고침) — 그 폴더(실제 경로)가 위 확인
+// (apPrepGitCheck)을 지났고 저장소 뿌리 그 자체이고, 이 실행의 따로 작업 트리면 그 git 폴더가 실행 기록(work_git_dir, 실제 경로)과 같을 때만 확인의 pin.
+// 아니면 nil — 부르는 쪽은 git 을 돌리지 않고 모름으로 둔다(합칠 것 없음은 모르면 옛 꼴). 박지 않은 채(공통 보호로만) 도는 길을 두지 않는다
+public func apStatusPin(real: String, check: APPrepGit, workGitDir: String?) -> [String]? {
+    guard check.block == nil, let top = check.top, top == real, let g = check.gitDir else { return nil }
+    if let w = workGitDir, w != g { return nil }
+    let pin = check.pin
+    return pin.isEmpty ? nil : pin
+}
+
 // 저장소 줄·준비 줄에 보이는 글(엔진의 "보안: <저장소> 의 <까닭> git 을 돌리지 않습니다" 와 같은 꼴)
 public func apPrepGitBlockText(top: String, why: String, home: String) -> String {
     "보안: \(apPrepShortPath(top, home: home)) 의 \(why) 그 저장소에서 git 을 돌리지 않았습니다. 사람이 확인한 뒤 다시 읽습니다."

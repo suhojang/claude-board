@@ -241,27 +241,132 @@ public enum APClaimResult: Equatable, Sendable {
 // 두 출발이 거의 같은 때 와도 잠금이 하나씩 지나가게 해, 뒤에 온 쪽은 앞 쪽의 자리를 보고 거부한다(앞 쪽 출발 명령이 아직 돌면 살아 있음)
 public func apClaimPaths(run: String, runDir: String, label: String, pid: Int32?, paths: [String], home: String,
                          book: APClaimBook, probe: APClaimProbe, clock: APClock) -> APClaimResult {
+    do { return try claimPaths(run: run, runDir: runDir, label: label, pid: pid, paths: paths, home: home, book: book, probe: probe, clock: clock) }
+    catch { return .failed("\(error)") }
+}
+// 같은 일을 하되 표를 쓰지 못한 오류를 그대로 던진다 — 다시 잡기(apReclaimPaths)가 판이 새로운 저장소(APRecordsNewer)를 따로 가른다(2차 최종 검토 3 K1)
+private func claimPaths(run: String, runDir: String, label: String, pid: Int32?, paths: [String], home: String,
+                        book: APClaimBook, probe: APClaimProbe, clock: APClock) throws -> APClaimResult {
     let t = clock.now.timeIntervalSince1970
     let mine = apClaimKeys(paths)
     var result: APClaimResult = .ok(cleared: [])
-    do {
-        try book.update { claims in
-            var dead: [String] = [], aliveCache: [String: Bool] = [:]
-            for c in claims where c.run != run {
-                guard let m = mine.first(where: { apPathOverlap($0.key, c.key, home: home) }) else { continue }
-                let alive = aliveCache[c.run] ?? apClaimAlive(probe.view(c))
-                aliveCache[c.run] = alive
-                if alive { result = .busy(run: c.run, path: c.path, mine: m.path); return ([], []) }
-                if !dead.contains(c.run) { dead.append(c.run) }
-            }
-            result = .ok(cleared: dead)
-            let put = mine.map { APClaim(key: $0.key, path: $0.path, run: run, runDir: runDir, label: label, pid: pid, claimed: t) }
-            return (put, dead + (claims.contains { $0.run == run } ? [run] : []))
+    try book.update { claims in
+        var dead: [String] = [], aliveCache: [String: Bool] = [:]
+        for c in claims where c.run != run {
+            guard let m = mine.first(where: { apPathOverlap($0.key, c.key, home: home) }) else { continue }
+            let alive = aliveCache[c.run] ?? apClaimAlive(probe.view(c))
+            aliveCache[c.run] = alive
+            if alive { result = .busy(run: c.run, path: c.path, mine: m.path); return ([], []) }
+            if !dead.contains(c.run) { dead.append(c.run) }
         }
-    } catch {
-        return .failed("\(error)")
+        result = .ok(cleared: dead)
+        let put = mine.map { APClaim(key: $0.key, path: $0.path, run: run, runDir: runDir, label: label, pid: pid, claimed: t) }
+        return (put, dead + (claims.contains { $0.run == run } ? [run] : []))
     }
     return result
+}
+
+// 다시 뜬 엔진의 같은 경로 자리(2026-12-07 화면 다시 짜기 2차 최종 검토 G1). 자리는 출발(start)에서만 잡았는데, 엔진이 꺼지고 LaunchAgent 도
+// 내려간 동안에는 다른 출발이 이 실행의 자리를 남은 자리로 치우고 같은 경로에 잡을 수 있다(apClaimAlive). 그 뒤 이 실행의 엔진이 다시 뜨면(엔진 다시
+// 띄우기·로그인 때 RunAtLoad·손으로 올림) 두 엔진이 같은 작업 트리에서 돈다. 그래서 처음이 아닌 시작에서 claude·판정·끝 정리(가지 되돌리기)를 하기
+// 전에 자기 id 로 다시 잡는다(자기 줄은 지우고 다시 넣음 — 자리를 쥔 채 다시 뜬 보통의 경우도 그대로 지나감).
+// 겹치는 자리를 다른 살아 있는 실행이 쥐었으면 물러난다: 엔진은 일을 잇지 않고 일시정지로 둔 뒤 자기 LaunchAgent 를 내리고 끝난다(살아 있는 채 기다리면
+// 꺼진 동안 남은 중단·직접 하기가 다른 실행의 작업 트리에서 가지를 되돌린다). 그 실행이 끝나 자리가 비면 사람이 엔진 다시 띄우기로 다시 올린다.
+// 2차 최종 검토 2 N2: 표를 쓰지 못하면(.failed — 저장소가 잠김·깨짐·권한, 앱이 저장소 판을 올려 고정 사본 엔진이 열지 못함 등) 전에는 같이 물러났는데,
+// 실패가 이어지면 다시 띄울 때마다 또 물러나 실행을 잇지도 끝내지도 못했다(보드의 중단도 엔진이 받기 전에 물러남). 이제는 읽기만 하는 자리 표로 다시 보고,
+// 다른 살아 있는 실행이 겹치는 자리를 쥐었으면 물러나고, 아니면(겹침 없음·표를 읽지도 못함) 엔진은 살아 있는 채 일시정지로 둔다(hold): 일을 잇지 않고,
+// 진행 기록·run.json 에 까닭을 남기고, 보드의 중단·멈추고 다시 출발은 바로 받는다(끝 정리가 작업 트리를 건드릴지는 apEndTouch). 재개는 다시 잡을 때만 잇는다.
+// 자리를 쥐지 못한 채 일을 잇지 않는 까닭: 기록 저장소를 못 쓰는 채로 이어 가면 자리·멈출 선 자리·단위 기록이 빠진 채 돈다(멈추고 알리는 쪽이 먼저)
+// 2차 최종 검토 3 K1: 일시정지의 안내 글은 까닭에 따라 가른다. 판이 새로운 저장소(APRecordsNewer — 앱을 올려 저장소 판이 오른 경우, 가장 흔함)는
+// 이 실행의 엔진이 출발 때 고정한 사본이라 보드를 업데이트해도 재개로 다시 잡지 못한다: 중단한 뒤 결과 리뷰를 거쳐 이어 가기로 새로 출발하라고 알린다.
+// 그 밖(잠김·깨짐·권한)은 잠시 뒤나 고친 뒤 재개하면 다시 잡는다
+public enum APReclaim: Equatable, Sendable {
+    case held(cleared: [String])        // 다시 잡았다(치운 남은 자리의 실행 id)
+    case standDown(String)              // 물러난다(다른 살아 있는 실행이 겹치는 자리를 쥠) — 까닭(진행 기록·run.json reason)
+    case hold(String, clear: Bool)      // 표를 쓰지 못해 일시정지로 둔다(엔진은 산 채). clear: 읽기만 한 자리 표에서 겹치는 살아 있는 실행이 없음을 봤다
+}
+public func apReclaimPaths(run: String, runDir: String, label: String, paths: [String], home: String,
+                           book: APClaimBook, readOnly: APClaimBook, probe: APClaimProbe, clock: APClock) -> APReclaim {
+    func shown(_ path: String) -> Substring { path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path) }
+    func busyText(_ other: String, _ path: String, _ note: String) -> String {
+        "같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(shown(path)))\(note) 이 실행은 잇지 않고 일시정지로 두고 엔진을 내렸습니다. "
+            + "같은 작업 폴더에서 엔진 둘이 돌지 않게 합니다. 그 실행이 끝난 뒤 엔진 다시 띄우기를 누르고 재개합니다. "
+            + "이 실행을 끝내려면 중단합니다(그 실행이 도는 동안은 작업 폴더를 건드리지 않고 끝냅니다)"
+    }
+    let first: APClaimResult
+    var newer: APRecordsNewer?
+    do { first = try claimPaths(run: run, runDir: runDir, label: label, pid: nil, paths: paths, home: home, book: book, probe: probe, clock: clock) }
+    catch { first = .failed("\(error)"); newer = error as? APRecordsNewer }
+    let keepTree = "중단하면 작업 폴더(가지 되돌리기·남은 변경 보관)는 건드리지 않고 끝냅니다"
+    switch first {
+    case .ok(let cleared): return .held(cleared: cleared)
+    case .busy(let other, let path, _): return .standDown(busyText(other, path, ""))
+    case .failed(let e):
+        let check = apClaimPaths(run: run, runDir: runDir, label: label, pid: nil, paths: paths, home: home, book: readOnly, probe: probe, clock: clock)
+        if let v = newer {
+            // 판이 새로운 저장소(K1) — 재개로는 다시 잡지 못하므로 끝낼 길만 알린다(엔진이 받는 중단은 그대로, 결과 리뷰는 앱 안 새 엔진이 기록에 옮김)
+            let head = "이 실행의 엔진은 출발 때 판이라 지금 기록 저장소를 쓸 수 없습니다(저장소 판 \(v.found), 이 엔진은 판 \(v.known)까지). "
+            let way = "보드를 업데이트해도 이 실행의 엔진은 출발 때 판 그대로라 재개해도 잇지 못합니다. 중단한 뒤 결과 리뷰에서 합치거나 버리고, 이어 가기로 새로 출발합니다"
+            switch check {
+            case .busy(let other, let path, _):
+                return .standDown(head + "읽기만 해 본 자리 표에서 같은 경로에 다른 자율주행이 돌고 있어(\(other), \(shown(path))) 이 실행은 일시정지로 두고 "
+                                  + "엔진을 내렸습니다. 같은 작업 폴더에서 엔진 둘이 돌지 않게 합니다. " + way + "(그 실행이 도는 동안은 중단해도 작업 폴더를 건드리지 않고 끝냅니다)")
+            case .ok:
+                return .hold(head + "같은 경로 자리를 다시 잡지 못해 일을 잇지 않고 일시정지로 두었습니다. " + way, clear: true)
+            case .failed(let e2):
+                return .hold(head + "자리 표를 읽지도 못해(\(e2)) 같은 경로의 실행과 겹치는지 모릅니다. 일을 잇지 않고 일시정지로 두었습니다. " + way + ". " + keepTree, clear: false)
+            }
+        }
+        // 그 밖(잠김·깨짐·권한) — 잠시 뒤나 고친 뒤 재개하면 다시 잡는다
+        let retry = "저장소가 잠겼으면 잠시 뒤, 저장소 파일이 깨졌거나 권한이 없으면 고친 뒤 재개하면 자리를 다시 잡고 잇습니다"
+        switch check {
+        case .busy(let other, let path, _):
+            return .standDown(busyText(other, path, "(자리 표에 쓰지 못해(\(e)) 읽기만 해 봄)"))
+        case .ok:
+            return .hold("같은 경로 자리를 다시 잡지 못했습니다(\(e)). 읽기만 해 본 자리 표에는 같은 경로의 다른 실행이 없지만, 기록 저장소에 쓰지 못하는 채로 "
+                         + "일을 잇지 않고 일시정지로 두었습니다. " + retry + ". 끝내려면 중단합니다", clear: true)
+        case .failed(let e2):
+            return .hold("같은 경로 자리를 다시 잡지 못했고(\(e)) 자리 표를 읽지도 못해(\(e2)) 같은 경로의 실행과 겹치는지 모릅니다. 일을 잇지 않고 일시정지로 "
+                         + "두었습니다. " + retry + ". " + keepTree, clear: false)
+        }
+    }
+}
+
+// 다시 뜬 엔진의 첫걸음(N2): 꺼진 동안 남은 중단(control.json stop)은 다시 잡기 결과와 상관없이 먼저 받아 끝낸다(물러나거나 일시정지로 두기 전에).
+// 끝 정리가 작업 트리를 건드릴지는 apEndTouch 가 정한다
+public enum APReviveStep: Equatable, Sendable {
+    case go                  // 자리를 쥠 — 보통대로(남은 일시정지·멈추고 다시 출발·이어받기는 엔진 main 이 다음에 받음)
+    case stop                // 남은 중단 — 실행을 끝낸다
+    case standDown(String)   // 물러남(엔진을 내림)
+    case hold(String)        // 일시정지로 두고 엔진은 산 채 사람을 기다림
+}
+public func apReviveStep(_ r: APReclaim, stopAsked: Bool) -> APReviveStep {
+    if stopAsked { return .stop }
+    switch r {
+    case .held: return .go
+    case .standDown(let why): return .standDown(why)
+    case .hold(let why, _): return .hold(why)
+    }
+}
+
+// 실행을 끝낼 때(중단·멈추고 다시 출발·오류·끝난 뒤 다시 뜬 정리) 끝 정리가 작업 트리를 건드려도 되는가(N2, G1 의 뜻: 끝 정리가 다른 실행의 작업 트리에서
+// 돌면 안 된다). 자리를 쥐었으면 엔진이 묻지 않고 건드린다. 쥐지 못했으면 끝내기 직전에 읽기만 하는 자리 표(check)로 다시 보고, 겹치는 살아 있는 실행이
+// 없을 때만 건드린다. 겹치거나 표를 읽지 못하면 건드리지 않는다: 가지 되돌리기·남은 변경 보관·빈 임시 자리 치우기를 건너뛰고(읽기·기록·보고서·자리 풀기는 함)
+// 까닭을 진행 기록에. 가지는 그대로 남아 결과 리뷰에서 합치거나 버린다
+public enum APEndTouch: Equatable, Sendable {
+    case touch
+    case keep(String)
+}
+public func apEndTouch(_ check: APClaimResult, home: String) -> APEndTouch {
+    let tail = " 작업 폴더는 건드리지 않고 끝냅니다(가지 되돌리기·남은 변경 보관·빈 임시 자리 치우기를 건너뜀). 가지는 그대로 남아 결과 리뷰에서 합치거나 버립니다."
+    switch check {
+    case .ok: return .touch
+    case .busy(let other, let path, _):
+        let p = path.hasPrefix(home + "/") ? "~/" + path.dropFirst(home.count + 1) : Substring(path)
+        return .keep("같은 경로에서 다른 자율주행이 돌고 있어(\(other), \(p))" + tail)
+    case .failed(let e):
+        return .keep("같은 경로 자리 표를 읽지 못해(\(e)) 다른 실행과 겹치는지 모릅니다." + tail)
+    }
 }
 
 // 유스케이스: 경로 자리를 푼다(끝 정리를 마친 뒤, 출발하지 못했을 때)

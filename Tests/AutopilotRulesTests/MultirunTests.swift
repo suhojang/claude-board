@@ -281,6 +281,104 @@ private let aliveRows: [AliveRow] = [
         #expect(r6 == .ok(cleared: []))
     }
 
+    // 2차 최종 검토 G1: 엔진이 꺼진 동안 다른 출발(명령줄 start)이 이 실행의 남은 자리를 치우고 같은 경로를 잡았으면, 다시 뜬 엔진은 물러난다
+    @Test("다시 뜬 엔진은 같은 경로 자리를 다시 잡고, 다른 살아 있는 실행이 쥐었거나 표를 못 쓰면 물러난다")
+    func 다시뜸() {
+        let home = "/Users/zz", c = MRClock(t: T)
+        let taken = FakeClaimBook([claim("b", "/w/zz-toy-a")])
+        let r1 = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: taken, readOnly: taken,
+                                probe: FakeProbe(views: ["b": v("running", engine: true)]), clock: c)
+        guard case .standDown(let why) = r1 else { Issue.record("물러나지 않았다: \(r1)"); return }
+        #expect(why.contains("다른 자율주행이 돌고 있어(b, /w/zz-toy-a)") && why.contains("일시정지") && why.contains("엔진 다시 띄우기") && why.contains("끝내려면 중단"))
+        #expect(taken.rows.map(\.run) == ["b"], "물러나면 표를 바꾸지 않는다")
+        // 홈 아래 경로는 ~ 로 줄여 보인다
+        let homeBook = FakeClaimBook([claim("b", home + "/w/x")])
+        if case .standDown(let w) = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: [home + "/w/x"], home: home, book: homeBook, readOnly: homeBook,
+                                                   probe: FakeProbe(views: ["b": v("waiting_limit", job: true)]), clock: c) {
+            #expect(w.contains("(b, ~/w/x)"))
+        } else { Issue.record("LaunchAgent 가 실린 실행의 자리를 치웠다") }
+        // 자기 자리를 쥔 채 다시 뜬 보통의 경우: 자기 줄을 지우고 다시 넣어 그대로 지나간다
+        let own = FakeClaimBook([claim("a", "/w/zz-toy-a")])
+        #expect(apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: own, readOnly: own, probe: FakeProbe(views: [:]), clock: c) == .held(cleared: []))
+        #expect(own.rows.map(\.run) == ["a"] && own.rows.first?.pid == nil)
+        // 다른 실행이 끝나 정리까지 마쳤으면 그 자리를 치우고 다시 잡는다
+        #expect(apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: taken, readOnly: taken,
+                               probe: FakeProbe(views: ["b": v("done", wrapped: true)]), clock: c) == .held(cleared: ["b"]))
+        #expect(taken.rows.map(\.run) == ["a"])
+        // 표를 쓰지 못하면(G1 때는 물러남) 읽기만 하는 자리 표로 다시 본다(2차 최종 검토 2 N2) — 겹침이 없으면 엔진은 산 채 일시정지(hold, 아래 표)
+        if case .hold(let w, let clear) = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: BrokenBook("database is locked"),
+                                                         readOnly: FakeClaimBook(), probe: FakeProbe(views: [:]), clock: c) {
+            #expect(w.contains("다시 잡지 못했습니다") && w.contains("database is locked") && clear)
+        } else { Issue.record("표를 못 쓰는데 지나갔다") }
+        // 판이 새로운 저장소 오류의 글은 전에 쓰던 글 그대로(출발·옮겨 담기 등 다른 길은 이 글을 그대로 보인다, 2차 최종 검토 3 K1)
+        #expect("\(APRecordsNewer(found: 6, known: 5))" == "저장소 판(6)이 이 엔진이 아는 판(5)보다 새롭습니다. 보드를 업데이트하세요")
+        #expect(apClaimPaths(run: "a", runDir: "/r/runs/a", label: "l", pid: nil, paths: ["/w/zz-toy-a"], home: home, book: NewerBook(), probe: FakeProbe(views: [:]), clock: c)
+                == .failed("저장소 판(6)이 이 엔진이 아는 판(5)보다 새롭습니다. 보드를 업데이트하세요"))
+    }
+
+    // 2차 최종 검토 2 N2: 다시 뜬 엔진이 자리 표를 쓰지 못할 때(판이 새로운 저장소 등) 끝없이 물러나지 않고, 남은 중단은 먼저 받아 끝낸다
+    @Test("표를 쓰지 못하면 읽기만 하는 자리 표로 보고 겹치면 물러나고 아니면 일시정지로 둔다, 남은 중단은 먼저 끝낸다", arguments: reclaimRows)
+    func 표를못씀(_ r: ReclaimRow) {
+        let home = "/Users/zz"
+        let probe = FakeProbe(views: ["b": v("running", engine: true), "dead": v("running")])
+        let got = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: r.book(), readOnly: r.readOnly(), probe: probe, clock: MRClock(t: T))
+        switch (got, r.want) {
+        case (.held, "held"): break
+        case (.standDown(let w), "standDown"): #expect(w.contains("다른 자율주행이 돌고 있어(b, /w/zz-toy-a)") && w.contains("엔진을 내렸습니다"))
+        case (.hold(let w, let clear), let want) where want.hasPrefix("hold") || want.hasPrefix("pinned"):
+            #expect(clear == !want.hasSuffix("?"))
+            #expect(w.contains("일시정지") && w.contains("중단"))
+            if want.hasPrefix("pinned") {
+                // 2차 최종 검토 3 K1: 판이 새로운 저장소는 재개로 다시 잡지 못한다 — 중단 뒤 이어 가기로 새로 출발
+                #expect(w.contains("이 실행의 엔진은 출발 때 판이라 지금 기록 저장소를 쓸 수 없습니다") && w.contains("중단한 뒤 결과 리뷰에서 합치거나 버리고, 이어 가기로 새로 출발합니다"))
+                #expect(!w.contains("재개하면 자리를 다시 잡고"))
+            } else {
+                #expect(w.contains("재개하면 자리를 다시 잡고 잇습니다") && !w.contains("보드를 업데이트"))
+            }
+            if !clear { #expect(w.contains("겹치는지 모릅니다") && w.contains("건드리지 않고 끝냅니다")) }
+        default: Issue.record("\(r.note): \(got)")
+        }
+        for (k, v) in r.has { #expect((got.whyText ?? "").contains(k) == v, "\(k)") }
+        #expect(!(got.whyText ?? "").contains("—"))
+        // 첫걸음: 남은 중단이 있으면 결과와 상관없이 끝낸다, 없으면 결과대로
+        #expect(apReviveStep(got, stopAsked: true) == .stop)
+        switch apReviveStep(got, stopAsked: false) {
+        case .go: #expect(r.want == "held")
+        case .standDown: #expect(r.want == "standDown")
+        case .hold: #expect(r.want.hasPrefix("hold") || r.want.hasPrefix("pinned"))
+        case .stop: Issue.record("중단 요청이 없는데 끝냄")
+        }
+    }
+
+    @Test("끝 정리가 작업 트리를 건드릴지: 겹치는 살아 있는 실행이 없을 때만", arguments: endTouchRows)
+    func 끝정리(_ r: EndTouchRow) {
+        let x = apEndTouch(r.check, home: "/Users/zz")
+        switch x {
+        case .touch: #expect(r.touch)
+        case .keep(let w):
+            #expect(!r.touch)
+            #expect(w.contains(r.has) && w.contains("건드리지 않고 끝냅니다") && w.contains("결과 리뷰") && !w.contains("—"))
+        }
+    }
+
+    // 2차 디버거 다시 재현 N3: 같은 경로를 다른 실행(b)이 쥔 동안 엔진이 꺼진 실행(a)의 중단 — 디버거 빌드(1eaa1cd)는 revive 가 같은 경로 확인에서 거절해
+    // 끝낼 길이 없었다(stopAsked 는 2709f3a 에서 들어옴). 다시 뜬 "중단만 하는 엔진"의 차례를 규칙으로 잇는다: 자리를 뺏지 않고(표 그대로) → 중단을 먼저 받고
+    // → 끝 정리는 작업 트리를 건드리지 않는다
+    @Test("N3: 같은 경로를 다른 실행이 쥔 꺼진 실행의 중단은 자리를 뺏지 않고 중단을 먼저 받아 작업 트리를 건드리지 않고 끝낸다")
+    func 중단만하는엔진() {
+        let home = "/Users/zz", c = MRClock(t: T)
+        let book = FakeClaimBook([claim("b", "/w/zz-toy-a")])
+        let probe = FakeProbe(views: ["b": v("running", engine: true), "a": v("running")])
+        let rc = apReclaimPaths(run: "a", runDir: "/r/runs/a", label: "l", paths: ["/w/zz-toy-a"], home: home, book: book, readOnly: book, probe: probe, clock: c)
+        guard case .standDown = rc else { Issue.record("다른 실행의 자리를 뺏었다: \(rc)"); return }
+        #expect(book.rows.map(\.run) == ["b"], "중단만 하는 엔진은 자리 표를 바꾸지 않는다")
+        #expect(apReviveStep(rc, stopAsked: true) == .stop, "물러나기 전에 남은 중단을 받는다")
+        let check = apClaimPaths(run: "a", runDir: "/r/runs/a", label: "", pid: nil, paths: ["/w/zz-toy-a"], home: home, book: book, probe: probe, clock: c)
+        guard case .keep(let why) = apEndTouch(check, home: home) else { Issue.record("다른 실행이 도는데 작업 트리를 건드림"); return }
+        #expect(why.contains("(b, /w/zz-toy-a)") && why.contains("건드리지 않고 끝냅니다"))
+        #expect(book.rows.map(\.run) == ["b"], "읽기만 하는 확인도 표를 바꾸지 않는다")
+    }
+
     @Test("거의 같은 때 두 출발이 같은 경로를 잡으면 하나만 지나간다(앞 출발 명령이 도는 중)")
     func 같은때출발() async {
         for _ in 0..<20 {
@@ -329,3 +427,71 @@ private let aliveRows: [AliveRow] = [
         sqlite3_close(db)
     }
 }
+
+// MARK: 다시 뜬 엔진이 자리 표를 쓰지 못할 때 (2차 최종 검토 2 N2)
+
+private struct BrokenBook: APClaimBook {
+    let why: String
+    init(_ why: String) { self.why = why }
+    func update(_ body: ([APClaim]) -> (put: [APClaim], drop: [String])) throws { throw NSError(domain: "zz", code: 1, userInfo: [NSLocalizedDescriptionKey: why]) }
+}
+extension APReclaim {
+    var whyText: String? {
+        switch self {
+        case .held: return nil
+        case .standDown(let w), .hold(let w, _): return w
+        }
+    }
+}
+// 엔진 RecordsDB 가 판이 더 새로운 저장소를 열 때 던지는 오류(다시 하기 없이, 2차 최종 검토 3 K1 부터 규칙의 APRecordsNewer)
+private struct NewerBook: APClaimBook {
+    func update(_ body: ([APClaim]) -> (put: [APClaim], drop: [String])) throws { throw APRecordsNewer(found: 6, known: 5) }
+}
+
+struct ReclaimRow: Row {
+    let note: String
+    let book: @Sendable () -> APClaimBook
+    let readOnly: @Sendable () -> APClaimBook
+    let want: String               // held · standDown · hold(겹침 없음을 봄) · hold?(겹치는지 모름) · pinned·pinned?(판이 새로운 저장소, 같은 뜻)
+    var has: [String: Bool] = [:]  // 까닭 글에 들었나(낱말 → 기대)
+}
+let reclaimRows: [ReclaimRow] = [
+    .init(note: "판이 새로운 저장소: 앱이 저장소 판을 올려 고정 사본 엔진이 쓰지 못함, 읽기만 한 자리 표에는 겹침 없음 → 일시정지(엔진은 산 채). "
+                + "3차 K1: 보드를 업데이트해도 이 엔진은 그대로라 재개하라고 하지 않고 중단 뒤 이어 가기로 새로 출발을 알림",
+          book: { NewerBook() }, readOnly: { FakeClaimBook([claim("a", "/w/zz-toy-a")]) }, want: "pinned",
+          has: ["(저장소 판 6, 이 엔진은 판 5까지)": true, "보드를 업데이트해도": true, "보드를 업데이트하세요": false, "엔진을 내렸습니다": false]),
+    .init(note: "3차 K1: 판이 새로운 저장소이고 자리 표를 읽지도 못함 → 겹치는지 모름, 일시정지(중단은 작업 트리를 건드리지 않음), 재개하라고 하지 않음",
+          book: { NewerBook() }, readOnly: { BrokenBook("no such table: path_claims") }, want: "pinned?",
+          has: ["no such table: path_claims": true, "보드를 업데이트하세요": false]),
+    .init(note: "읽기만 하는 확인에서 겹침 없음(남은 자리만 있음) → 잇지 않고 일시정지, 잠시 뒤 재개하면 다시 잡음(3차 K1: 보드 업데이트는 말하지 않음)",
+          book: { BrokenBook("database is locked") }, readOnly: { FakeClaimBook([claim("dead", "/w/zz-toy-a")]) }, want: "hold",
+          has: ["database is locked": true, "잠겼으면 잠시 뒤": true, "출발 때 판": false]),
+    .init(note: "판이 새로운 저장소에서 읽기만 하는 확인에 겹침 있음(다른 살아 있는 실행) → 물러남(G1 그대로), 3차 K1: 끝낼 길은 중단 뒤 새로 출발",
+          book: { NewerBook() }, readOnly: { FakeClaimBook([claim("b", "/w/zz-toy-a")]) }, want: "standDown",
+          has: ["읽기만 해 본 자리 표에서": true, "출발 때 판이라": true, "중단한 뒤 결과 리뷰에서 합치거나 버리고": true, "엔진 다시 띄우기": false]),
+    .init(note: "쓰지 못한 까닭이 판이 아니고(잠김) 읽기만 하는 확인에 겹침 있음 → 물러남, 그 실행이 끝난 뒤 다시 띄워 재개",
+          book: { BrokenBook("database is locked") }, readOnly: { FakeClaimBook([claim("b", "/w/zz-toy-a")]) }, want: "standDown",
+          has: ["읽기만 해 봄": true, "끝내려면 중단": true, "엔진 다시 띄우기": true, "출발 때 판": false]),
+    .init(note: "읽기만 하는 확인도 못 함(저장소가 깨짐·권한) → 겹치는지 모름, 일시정지(중단은 작업 트리를 건드리지 않음), 고친 뒤 재개",
+          book: { BrokenBook("file is not a database") }, readOnly: { BrokenBook("unable to open database file") }, want: "hold?",
+          has: ["unable to open database file": true, "깨졌거나 권한이 없으면 고친 뒤": true]),
+    .init(note: "저장소를 고친 뒤(재개·다시 띄우기) 다시 잡으면 잇는다",
+          book: { FakeClaimBook([claim("a", "/w/zz-toy-a")]) }, readOnly: { BrokenBook("x") }, want: "held"),
+    .init(note: "쓰기는 되고 다른 살아 있는 실행이 쥠 → 물러남(읽기만 하는 표는 보지 않음)",
+          book: { FakeClaimBook([claim("b", "/w/zz-toy-a")]) }, readOnly: { BrokenBook("x") }, want: "standDown",
+          has: ["읽기만 해 봄": false]),
+]
+
+struct EndTouchRow: Row {
+    let note: String
+    let check: APClaimResult
+    let touch: Bool
+    var has = ""
+}
+let endTouchRows: [EndTouchRow] = [
+    .init(note: "겹치는 살아 있는 실행 없음 → 가지 되돌리기·남은 변경 보관까지 함", check: .ok(cleared: []), touch: true),
+    .init(note: "남은 자리만 있음 → 건드림", check: .ok(cleared: ["dead"]), touch: true),
+    .init(note: "남은 중단: 같은 경로를 다른 살아 있는 실행이 쥠 → 작업 트리를 건드리지 않고 끝냄",
+          check: .busy(run: "b", path: "/Users/zz/w/toy", mine: "/Users/zz/w/toy"), touch: false, has: "(b, ~/w/toy)"),
+    .init(note: "자리 표를 읽지 못함 → 모르면 건드리지 않음", check: .failed("unable to open database file"), touch: false, has: "unable to open database file"),
+]

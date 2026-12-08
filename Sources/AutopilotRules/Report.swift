@@ -231,13 +231,13 @@ public func apReportRun(id: String, source: APReportSource) -> APReportRun? {
 
 // MARK: - 보고서 HTML
 
-private let unitLabel = ["pending": "대기", "running": "진행 중", "done": "통과", "failed": "미통과", "capped": "상한에서 멈춤", "stopped": "중단", "skipped": "건너뜀"]
+private let unitLabel = ["pending": "대기", "running": "진행 중", "done": "성공", "failed": "실패", "capped": "한도에서 멈춤", "stopped": "중단", "skipped": "건너뜀"]
 private let unitClass = ["done": "ok", "failed": "fail", "capped": "cap", "running": "run"]
-private let runLabel = ["starting": "출발 중", "running": "도는 중", "waiting_limit": "한도 대기", "waiting_stopline": "멈출 선 대기", "waiting_precheck": "환경 확인 대기",
+private let runLabel = ["starting": "출발 중", "running": "도는 중", "waiting_limit": "한도 대기", "waiting_stopline": "한도선 대기", "waiting_precheck": "환경 확인 대기",
                         "paused": "일시정지", "stopped": "중단됨", "done": "끝남", "error": "오류로 멈춤"]
 private let kindLabel = ["fix": "고침", "dev": "개발", "feature": "개발", "story": "개발", "test": "시험", "doc": "문서", "docs": "문서", "env": "환경"]
-private let outcomeLabel = ["done": "끝냄", "failed": "끝내지 못함", "parked": "보류", "capped": "상한"]
-private let testLabel = ["pass": ("통과", "ok"), "fail": ("실패", "fail"), "skip": ("건너뜀", "")]
+private let outcomeLabel = ["done": "끝냄", "failed": "끝내지 못함", "parked": "보류", "capped": "한도에서 멈춤"]
+private let testLabel = ["pass": ("성공", "ok"), "fail": ("실패", "fail"), "skip": ("건너뜀", "")]
 private let mergeLabel = ["merged": "스토리 가지에 합침", "nothing": "합칠 커밋 없음", "not_merged": "스토리 가지에 합치지 않음"]
 
 // 걸린 시간 — 1분 안이면 초, 한 시간 안이면 분, 그 위는 시간·분(보드 apDur 과 같은 꼴)
@@ -338,7 +338,7 @@ public func apReportHTML(_ r: APReportRun, only: Int? = nil, at: Double, tz: Tim
     var w = Writer(tz: tz, home: home)
     let units = only.map { k in r.units.filter { $0.n == k } } ?? r.units
     let name = r.title.isEmpty ? (r.project.isEmpty ? r.id : r.project) : r.title
-    let docTitle = (only == nil ? "자율주행 보고서: " : "자율주행 단위 보고서: ") + name + (only.map { " 단위 \($0)" } ?? "")
+    let docTitle = (only == nil ? "자율주행 보고서: " : "자율주행 할 일 보고서: ") + name + (only.map { " 할 일 \($0)" } ?? "")
     w.add("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n")
     w.add("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
     // 바깥 요청을 모두 막는다(스크립트·글꼴·그림·연결·폼·base). 이 파일만 받아 다른 브라우저로 열어도 같다
@@ -350,7 +350,7 @@ public func apReportHTML(_ r: APReportRun, only: Int? = nil, at: Double, tz: Tim
     // 머리 — 실행 이름, 프로젝트·때·모델, 결과 칩, 사실 목록
     let all = r.units
     func count(_ s: String) -> Int { all.filter { $0.status == s }.count }
-    w.add("<header>\n<p class=\"mark\">\(only == nil ? "자율주행 보고서" : "자율주행 단위 보고서")</p>\n")
+    w.add("<header>\n<p class=\"mark\">\(only == nil ? "자율주행 보고서" : "자율주행 할 일 보고서")</p>\n")
     w.add("<h1>\(w.t(name))</h1>\n")
     var meta: [String] = []
     if !r.project.isEmpty, !r.title.isEmpty { meta.append(w.t(r.project)) }
@@ -360,8 +360,8 @@ public func apReportHTML(_ r: APReportRun, only: Int? = nil, at: Double, tz: Tim
     w.add("<p class=\"meta\">\(meta.joined(separator: " · "))</p>\n<div class=\"chips\">")
     let st = r.state
     w.add(chip(w.t(runLabel[st] ?? (st.isEmpty ? "상태 모름" : st)), st == "done" ? "ok" : st == "error" ? "fail" : ["stopped", ""].contains(st) ? "" : "run"))
-    w.add(chip("\(all.count)개 중 \(count("done"))개 통과", count("done") == all.count && !all.isEmpty ? "ok" : ""))
-    for (s, l, cls) in [("failed", "미통과", "fail"), ("capped", "상한에서 멈춤", "cap"), ("skipped", "건너뜀", ""), ("stopped", "중단", ""), ("pending", "대기", ""), ("running", "진행 중", "run")]
+    w.add(chip("\(all.count)개 중 \(count("done"))개 성공", count("done") == all.count && !all.isEmpty ? "ok" : ""))
+    for (s, l, cls) in [("failed", "실패", "fail"), ("capped", "한도에서 멈춤", "cap"), ("skipped", "건너뜀", ""), ("stopped", "중단", ""), ("pending", "대기", ""), ("running", "진행 중", "run")]
     where count(s) > 0 { w.add(chip("\(l) \(count(s))", cls)) }
     w.add("</div>\n")
     if !r.reason.isEmpty { w.add("<p>\(w.t(r.reason))</p>\n") }
@@ -369,51 +369,51 @@ public func apReportHTML(_ r: APReportRun, only: Int? = nil, at: Double, tz: Tim
     func fact(_ k: String, _ v: String) { w.add("<dt>\(k)</dt><dd>\(v)</dd>\n") }
     let active = all.reduce(0) { $0 + $1.activeSec }, cost = all.reduce(0) { $0 + $1.cost }
     if let s = r.started { fact("걸린 시간", apReportDur((r.ended ?? at) - s) + (r.ended == nil ? " (아직 도는 중)" : "")) }
-    fact("일한 시간", apReportDur(active) + " (단위 시계 합, 대기·일시정지 뺌)")
+    fact("일한 시간", apReportDur(active) + " (할 일마다 일한 시간의 합, 대기·일시정지 뺌)")
     fact("비용", String(format: "%.2f USD", cost))
     if !r.mode.isEmpty {
-        let where_ = r.mode == "worktree" ? "따로 작업 트리" : r.mode == "in_place" ? "원래 작업 트리" : r.mode
+        let where_ = r.mode == "worktree" ? "원래 폴더는 그대로(따로 작업 폴더에서)" : r.mode == "in_place" ? "원래 폴더에서" : r.mode
         fact("어디서", w.t(where_) + (r.repos.isEmpty ? "" : " · 저장소 " + r.repos.map { "<code>\(w.c($0))</code>" }.joined(separator: " ")))
     }
     if !r.work.isEmpty { fact("자율주행 가지", "<code>\(w.c(r.work))</code>" + (r.bases.isEmpty ? "" : " (출발 " + r.bases.map { w.c($0) }.joined(separator: ", ") + ")")) }
     if !r.epic.isEmpty { fact("에픽", w.t(r.epic)) }
     if let same = r.harnessSame {
-        fact("하네스", same ? "출발 때와 같음 (파일 \(r.harnessFiles)개)" : "출발 때와 다름 \(r.harnessChanged.count)곳")
-    } else { fact("하네스", "<span class=\"empty\">끝 검사 기록 없음</span>") }
+        fact("프로젝트 규칙", same ? "출발 때와 같음 (파일 \(r.harnessFiles)개)" : "출발 때와 다름 \(r.harnessChanged.count)곳")
+    } else { fact("프로젝트 규칙", "<span class=\"empty\">끝 검사 기록 없음</span>") }
     if !r.moved.isEmpty { fact("움직인 기존 가지", r.moved.map { "<code>\(w.c($0))</code>" }.joined(separator: " ")) }
     if r.stashed > 0 { fact("따로 보관한 변경", "\(r.stashed)번 (읽기 전용 자리에 남은 변경, git stash list 로 봅니다)") }
     w.add("</dl>\n")
     if r.harnessSame == false, !r.harnessChanged.isEmpty {
-        w.add("<details><summary>바뀐 하네스 파일</summary><ul>" + r.harnessChanged.map { "<li><code>\(w.c($0))</code></li>" }.joined() + "</ul></details>\n")
+        w.add("<details><summary>바뀐 프로젝트 규칙 파일</summary><ul>" + r.harnessChanged.map { "<li><code>\(w.c($0))</code></li>" }.joined() + "</ul></details>\n")
     }
     w.add("</header>\n")
 
     if only == nil {
-        // 차례와 단위가 돈 때(그림)
+        // 차례와 할 일이 돈 때(그림)
         if !units.isEmpty {
-            w.add("<nav aria-label=\"단위 차례\">\n<h3 class=\"top\">단위</h3>\n<ol>\n")
+            w.add("<nav aria-label=\"할 일 차례\">\n<h3 class=\"top\">할 일</h3>\n<ol>\n")
             for u in units {
-                w.add("<li><a href=\"#unit-\(u.n)\">\(w.t(u.title.isEmpty ? "단위 \(u.n)" : u.title))</a> \(chip(w.t(unitLabel[u.status] ?? u.status), unitClass[u.status] ?? ""))</li>\n")
+                w.add("<li><a href=\"#unit-\(u.n)\">\(w.t(u.title.isEmpty ? "할 일 \(u.n)" : u.title))</a> \(chip(w.t(unitLabel[u.status] ?? u.status), unitClass[u.status] ?? ""))</li>\n")
             }
             w.add("</ol>\n")
-            if let tl = timeline(r, at: at, w: w) { w.add("<figure><figcaption>단위가 돈 때</figcaption><div class=\"pic\">\(tl)</div></figure>\n") }
+            if let tl = timeline(r, at: at, w: w) { w.add("<figure><figcaption>할 일이 돈 때</figcaption><div class=\"pic\">\(tl)</div></figure>\n") }
             w.add("</nav>\n")
         }
     }
 
     for u in units { unitSection(u, &w) }
-    if units.isEmpty { w.add("<section><p class=\"empty\">단위 기록이 없습니다.</p></section>\n") }
+    if units.isEmpty { w.add("<section><p class=\"empty\">할 일 기록이 없습니다.</p></section>\n") }
 
     w.add("<footer>Claude Board 가 결과 기록(모델이 씀)과 엔진 기록으로 그렸습니다. 모델을 부르지 않았고, 바깥 글꼴·스크립트·그림 없이 이 파일 하나로 보입니다. ")
-    w.add("단위의 통과·미통과는 엔진의 판정입니다. 모델 글의 긴 줄표는 쉼표로 바꿔 옮겼습니다. ")
-    w.add("그린 때 " + w.date(at, "yyyy년 M월 d일 HH:mm") + " · 바탕 " + (r.origin == .folder ? "실행 폴더" : "기록 저장소(실행 폴더를 지워 판정 출력은 없습니다)") + ".</footer>\n")
+    w.add("할 일의 성공·실패는 엔진이 확인 방법을 돌려 정합니다. 모델 글의 긴 줄표는 쉼표로 바꿔 옮겼습니다. ")
+    w.add("그린 때 " + w.date(at, "yyyy년 M월 d일 HH:mm") + " · 바탕 " + (r.origin == .folder ? "실행 폴더" : "기록 저장소(실행 폴더를 지워 확인 출력은 없습니다)") + ".</footer>\n")
     w.add("</body>\n</html>\n")
     return w.o
 }
 
 private func unitSection(_ u: APReportUnit, _ w: inout Writer) {
     w.add("<section id=\"unit-\(u.n)\">\n")
-    w.add("<h2>단위 \(u.n). \(w.t(u.title.isEmpty ? "제목 없음" : u.title)) \(chip(w.t(unitLabel[u.status] ?? u.status), unitClass[u.status] ?? ""))</h2>\n")
+    w.add("<h2>할 일 \(u.n). \(w.t(u.title.isEmpty ? "제목 없음" : u.title)) \(chip(w.t(unitLabel[u.status] ?? u.status), unitClass[u.status] ?? ""))</h2>\n")
     var meta: [String] = []
     if !u.kind.isEmpty { meta.append(w.t(kind(u.kind))) }
     if !u.task.isEmpty { meta.append("작업 " + w.t(u.task) + (u.story.isEmpty ? "" : " · 스토리 " + w.t(u.story))) }
@@ -427,7 +427,7 @@ private func unitSection(_ u: APReportUnit, _ w: inout Writer) {
     if let m = mergeLabel[u.merge] { w.add("<p class=\"meta\">\(m)</p>\n") }
 
     switch u.resultState {
-    case .missing: w.add("<p class=\"empty\">결과 기록이 없습니다\(u.status == "skipped" || u.status == "pending" ? "(단위를 시작하지 않았습니다)" : "(모델이 남기지 않았습니다)").</p>\n")
+    case .missing: w.add("<p class=\"empty\">결과 기록이 없습니다\(u.status == "skipped" || u.status == "pending" ? "(할 일을 시작하지 않았습니다)" : "(모델이 남기지 않았습니다)").</p>\n")
     case .broken: w.add("<p class=\"empty\">결과 기록을 읽지 못했습니다(JSON 객체가 아닙니다).</p>\n")
     case .ok: break
     }
@@ -452,7 +452,7 @@ private func unitSection(_ u: APReportUnit, _ w: inout Writer) {
         if !r.risks.isEmpty {
             w.add("<h3>알아 둘 위험</h3>\n<ul class=\"risk\">" + r.risks.map { "<li>\(w.t($0))</li>" }.joined() + "</ul>\n")
         }
-        list("사람 몫이라 미룬 것(다음 출발 카드)", r.nextStart.map { w.t($0.title) + ($0.why.isEmpty ? "" : ": " + w.t($0.why)) }, &w)
+        list("남겨 둔 일(사람이 정할 것, 다음 출발 전 질문으로)", r.nextStart.map { w.t($0.title) + ($0.why.isEmpty ? "" : ": " + w.t($0.why)) }, &w)
         list("새로 찾은 일(다음 출발 대기열 후보)", r.newWork.map { w.t($0.title) + ($0.why.isEmpty ? "" : ": " + w.t($0.why)) }, &w)
         if !r.next.isEmpty { w.add("<h3>다음에 할 일</h3>\n<p>\(w.t(r.next))</p>\n") }
         if !r.refs.isEmpty {
@@ -469,22 +469,22 @@ private func unitSection(_ u: APReportUnit, _ w: inout Writer) {
         }
     }
 
-    // 판정(엔진) — 차례마다 종료 코드·시간, 통과하지 못한 마지막 판정의 출력 끝부분
+    // 확인(엔진의 판정) — 차례마다 종료 코드·시간, 통과하지 못한 마지막 판정의 출력 끝부분
     if !u.checks.isEmpty || u.lastExit != nil {
-        w.add("<h3>판정</h3>\n")
+        w.add("<h3>확인</h3>\n")
         if u.checks.isEmpty, let e = u.lastExit {
-            w.add("<p>마지막 판정 종료 코드 \(e)" + (u.retries > 0 ? " · 다시 한 횟수 \(u.retries)" : "") + "</p>\n")
+            w.add("<p>마지막 확인 종료 코드 \(e)" + (u.retries > 0 ? " · 다시 한 횟수 \(u.retries)" : "") + "</p>\n")
         } else {
             w.add("<ul>")
             for c in u.checks {
-                var s = "\(c.n)번째: " + (c.exit.map { $0 == 0 ? "통과(종료 코드 0)" : "종료 코드 \($0)" } ?? "끝나지 않음") + " · " + (c.sec < 1 ? "1초 안" : apReportDur(c.sec))
-                if c.timedOut { s += " · 시간 상한에서 멈춤" }
+                var s = "\(c.n)번째: " + (c.exit.map { $0 == 0 ? "성공(종료 코드 0)" : "종료 코드 \($0)" } ?? "끝나지 않음") + " · " + (c.sec < 1 ? "1초 안" : apReportDur(c.sec))
+                if c.timedOut { s += " · 시간 한도에서 멈춤" }
                 if c.interrupted { s += " · 도중에 끊김" }
                 w.add("<li>\(s)</li>")
             }
             w.add("</ul>\n")
             if let last = u.checks.last, last.exit != 0, !last.tail.isEmpty {
-                w.add("<details><summary>마지막 판정 출력 끝부분</summary><pre>\(w.c(apPlain(last.tail)))</pre></details>\n")
+                w.add("<details><summary>마지막 확인 출력 끝부분</summary><pre>\(w.c(apPlain(last.tail)))</pre></details>\n")
             }
         }
     }
@@ -513,7 +513,7 @@ private func flow(_ f: APResultFlow, unit: Int, k: Int, _ w: inout Writer) {
     w.add("</figure>\n")
 }
 
-// 단위가 돈 때 — 출발부터 끝(도는 중이면 그린 때)까지 가로 막대. 시작 시각이 있는 단위만
+// 할 일이 돈 때 — 출발부터 끝(도는 중이면 그린 때)까지 가로 막대. 시작 시각이 있는 단위만
 private func timeline(_ r: APReportRun, at: Double, w: Writer) -> String? {
     let us = r.units.filter { $0.started != nil }
     guard let t0 = r.started ?? us.compactMap(\.started).min() else { return nil }
@@ -523,11 +523,11 @@ private func timeline(_ r: APReportRun, at: Double, w: Writer) -> String? {
     let h = Double(us.count) * row + 34
     func x(_ t: Double) -> Double { L + (min(max(t, t0), t1) - t0) / (t1 - t0) * (W - L - R) }
     func n(_ v: Double) -> String { String(Int(v.rounded())) }
-    var s = "<svg class=\"tl\" viewBox=\"0 0 \(n(W)) \(n(h))\" width=\"\(n(W))\" height=\"\(n(h))\" role=\"img\" aria-label=\"단위가 돈 때\">"
+    var s = "<svg class=\"tl\" viewBox=\"0 0 \(n(W)) \(n(h))\" width=\"\(n(W))\" height=\"\(n(h))\" role=\"img\" aria-label=\"할 일이 돈 때\">"
     for (k, u) in us.enumerated() {
         let y = 6 + Double(k) * row
         let a = x(u.started ?? t0), b = max(x(u.ended ?? (u.status == "running" ? at : (u.started ?? t0))), a + 3)
-        s += "<text class=\"lb\" x=\"0\" y=\"\(n(y + 11))\">단위 \(u.n)</text>"
+        s += "<text class=\"lb\" x=\"0\" y=\"\(n(y + 11))\">할 일 \(u.n)</text>"
         s += "<rect class=\"bar \(unitClass[u.status] ?? "")\" x=\"\(n(a))\" y=\"\(n(y + 2))\" width=\"\(n(b - a))\" height=\"12\" rx=\"3\"/>"
     }
     let ay = Double(us.count) * row + 10

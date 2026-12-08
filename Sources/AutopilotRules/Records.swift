@@ -4,6 +4,15 @@
 import Foundation
 
 public let apRecordsVersion: Int32 = 5
+// 기록 저장소 판(user_version)이 여는 쪽이 아는 판보다 새롭다 — 엔진 RecordsDB 가 열 때 다시 하지 않고 던진다(글은 전에 쓰던 글 그대로).
+// 다시 뜬 엔진이 같은 경로 자리를 다시 잡을 때는 이것을 따로 가른다(2차 최종 검토 3 K1, apReclaimPaths): 도는 실행의 엔진은 출발 때 고정한 사본
+// (pinned/claude-autopilot)이라 보드를 업데이트해도 그 판 그대로이고, 이 실행으로는 저장소를 다시 쓸 수 없다
+public struct APRecordsNewer: Error, Equatable, Sendable, CustomStringConvertible {
+    public let found: Int32   // 저장소 판
+    public let known: Int32   // 여는 쪽이 아는 판
+    public init(found: Int32, known: Int32) { self.found = found; self.known = known }
+    public var description: String { "저장소 판(\(found))이 이 엔진이 아는 판(\(known))보다 새롭습니다. 보드를 업데이트하세요" }
+}
 public let apRecordsTables = ["projects", "runs", "units", "queue_items", "cards", "carry", "sets", "tickets", "imports", "judge_misses",
                                  "path_claims", "stopline_slots", "unit_commits"]
 public let apRecordsSchemaV1 = """

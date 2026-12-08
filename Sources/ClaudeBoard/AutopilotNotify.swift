@@ -15,8 +15,8 @@ import WebKit
 // MARK: - 자율주행 · 끝 알림
 
 // 4단계 ⑩-3(2026-10-30, 설계 5장 6절 "끝 알림 흐름"): 실행이 끝났다는 알림(실행마다 한 번)을 보드가 화면 오른쪽 위에 작은 떠 있는 판으로 띄운다.
-// 누르면 기다리는 올릴 글이 있으면 올릴 글 검수(칸 위 실행 줄의 "합치기·승격 →"으로 잇는다), 없고 합치기가 남았으면 합치기·승격, 둘 다 없으면 지난 실행.
-// "나중에" 뒤 하루 지나 다시 오는 합치기 알림도 같은 판으로 한 번 띄우고 합치기·승격을 연다. 판단(띄울 때·여는 곳)은 규칙 AutopilotRules/Notify.swift.
+// 누르면 기다리는 올릴 글이 있으면 올릴 글 검수(칸 위 실행 줄의 "결과 리뷰 →"로 잇는다), 없으면 결과 리뷰(2차 단계 2: 합치기와 지난 실행 상세를 합친 시트).
+// "나중에" 뒤 하루 지나 다시 오는 합치기 알림도 같은 판으로 한 번 띄우고 결과 리뷰를 연다. 판단(띄울 때·여는 곳)은 규칙 AutopilotRules/Notify.swift.
 // macOS 알림 센터 대신 보드 안의 판을 쓰는 까닭(설계 판단): 권한 묻기가 없고, 누르면 보드 시트를 바로 열며, 설치판·시험 빌드가 저절로 갈리고, AX 로 시험된다.
 // 대화방(webhook) 알림은 엔진이 보내고(보드 창이 꺼져 있어도), 이 판은 보드가 떠 있을 때(꺼져 있던 동안 끝난 실행은 다음에 뜰 때 한 번) 보인다.
 // 명령줄 --action autopilot-open|autopilot-merge <실행 id> 도 같은 함수로 연다(떠 있는 보드에 분산 알림으로 넘김)
@@ -57,7 +57,8 @@ struct APNoticeItem: Equatable, Identifiable {
                 show(item(.end, r))
                 boardLog("자율주행 \(r.id): 끝 알림을 띄웠습니다")
             }
-            if apMergeReminderDue(later: later[r.id], reminded: reminded.contains(r.id), mergeWaiting: r.mergeWaiting, now: now) {
+            // 끝날 때 커밋 없이 끝나 버리지 않은 가지가 남은 실행(2차 최종 검토 G3)도 끝난 실행 줄의 "나중에"가 숨기므로 하루 뒤 같은 알림
+            if apMergeReminderDue(later: later[r.id], reminded: reminded.contains(r.id), mergeWaiting: r.mergeWaiting || r.cleanupWaiting, now: now) {
                 reminded.insert(r.id); changed = true
                 show(item(.merge, r))
                 boardLog("자율주행 \(r.id): 나중에 뒤 하루가 지나 합치기 알림을 띄웠습니다")
@@ -74,23 +75,26 @@ struct APNoticeItem: Equatable, Identifiable {
     private func item(_ k: APNoticeItem.Kind, _ r: APRun) -> APNoticeItem {
         let w = apOutboxWaiting(apRunOutbox(r.dir))
         var it = APNoticeItem(run: r.id, kind: k)
-        let failed = r.units.filter { ["failed", "capped"].contains($0.status) }.count
-        let result = "\(r.units.count)개 중 \(r.passed)개 통과" + (failed > 0 ? " · 미통과·상한 \(failed)" : "")
+        // 성적표 낱말(2차): "4개 중 2개 성공 · 1개 실패 · 1개 한도에서 멈춤"
+        let failed = r.units.filter { $0.status == "failed" }.count, capped = r.units.filter { $0.status == "capped" }.count
+        let result = "\(r.units.count)개 중 \(r.passed)개 성공" + (failed > 0 ? " · \(failed)개 실패" : "") + (capped > 0 ? " · \(capped)개 한도에서 멈춤" : "")
         switch k {
         case .end:
             it.title = r.state == "done" ? "자율주행이 끝났습니다" : (r.state == "error" ? "자율주행이 멈췄습니다(엔진 오류)" : "자율주행이 멈췄습니다(중단)")
             it.line = "\(r.name) · \(result)"
-            it.detail = [w > 0 ? "검수를 기다리는 올릴 글 \(w)" : nil, r.mergeWaiting ? "합치기 기다림" : nil].compactMap { $0 }.joined(separator: " · ")
+            it.detail = [w > 0 ? "검수를 기다리는 올릴 글 \(w)" : nil, r.mergeWaiting ? "합치기 기다림" : r.cleanupWaiting ? "끝날 때 커밋 없음(가지 남음)" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
             switch apEndOpen(waiting: w, mergeWaiting: r.mergeWaiting) {
             case .review: it.action = "올릴 글 검수 →"
-            case .merge: it.action = "합치기·승격 →"
-            case .history: it.action = "지난 실행 →"
+            case .merge, .history: it.action = "결과 리뷰 →"   // 2차 단계 2: 합치기와 지난 실행 상세는 결과 리뷰 한 장
             }
         case .merge:
-            it.title = "합치기를 기다리는 실행이 있습니다"
+            // 끝 기록만 보므로 버리기·정리로 이끌지 않는다(2차 디버거 다시 재현 N2) — 결과 리뷰가 지금 git 으로 본 뒤에 정한다
+            it.title = r.mergeWaiting ? "합치기를 기다리는 실행이 있습니다" : "결과 리뷰를 기다리는 실행이 있습니다"
             it.line = "\(r.name) · \(result)"
-            it.detail = "'나중에'를 누른 지 하루가 지났습니다. 바뀐 줄을 보고 합치거나 버립니다"
-            it.action = "합치기·승격 →"
+            it.detail = r.mergeWaiting ? "'나중에'를 누른 지 하루가 지났습니다. 바뀐 줄을 보고 합치거나 버립니다"
+                                       : "'나중에'를 누른 지 하루가 지났습니다. 끝날 때 이 실행의 커밋은 없었고 가지가 남아 있습니다. 결과 리뷰에서 지금 가지와 작업 폴더를 보고 합치거나 버립니다"
+            it.action = "결과 리뷰 →"
         }
         return it
     }
@@ -140,23 +144,36 @@ struct APNoticeItem: Equatable, Identifiable {
         place()
     }
 
-    // 끝 알림을 누름 — 여는 곳은 규칙 apEndOpen(기다리는 올릴 글 → 검수, 합치기 → 승격, 그 밖 → 지난 실행)
+    // 끝 알림을 누름 — 여는 곳은 규칙 apEndOpen(기다리는 올릴 글 → 검수, 그 밖 → 결과 리뷰). 2차 단계 2(2026-11-10): 합치기(.merge)와 지난 실행(.history)은
+    // 결과 리뷰 시트 한 장(왼쪽 결과·오른쪽 합치기)으로 연다. 실행 폴더가 없어도(원문을 지움) 기록 저장소에 있으면 결과 리뷰로
     func open(_ runId: String) {
         dismiss(APNoticeItem(run: runId, kind: .end).id)
-        guard let r = AutopilotStore.shared.anyRun(runId) else { boardLog("자율주행 \(runId): 알림을 눌렀지만 실행 폴더를 찾지 못했습니다"); return }
+        guard let dir = runDir(runId) else { boardLog("자율주행 \(runId): 알림을 눌렀지만 실행 폴더도 기록도 찾지 못했습니다"); return }
         front()
-        switch apEndOpen(waiting: apOutboxWaiting(apRunOutbox(r.dir)), mergeWaiting: r.mergeWaiting) {
+        let r = AutopilotStore.shared.anyRun(runId)
+        switch apEndOpen(waiting: r.map { apOutboxWaiting(apRunOutbox($0.dir)) } ?? 0, mergeWaiting: r?.mergeWaiting ?? false) {
         case .review: APOutboxReview.shared.open(run: runId)
-        case .merge: APMerge.shared.open(r.dir)
-        case .history: AutopilotStore.shared.screen = .history(runId)
+        case .merge, .history: openReview(runId, dir)
         }
     }
-    // 나중에 뒤 다시 온 합치기 알림을 누름 — 합치기·승격
+    // 결과 리뷰 — 다른 시트가 붙어 있어 열지 못하면 지난 실행 목록에 그 실행을 고르고 알린다(옛 .history 갈래처럼 늘 무엇인가 열린다, 2차 검토 S6)
+    private func openReview(_ runId: String, _ dir: String) {
+        guard !APMerge.shared.open(dir) else { return }
+        AutopilotStore.shared.screen = .history(runId)
+        TerminalHub.shared.toast("다른 창이 열려 있어 결과 리뷰를 열지 못했습니다. 그 창을 닫은 뒤 지난 실행 목록에서 이 실행을 누릅니다")
+    }
+    // 나중에 뒤 다시 온 합치기 알림을 누름 — 결과 리뷰
     func openMerge(_ runId: String) {
         dismiss(APNoticeItem(run: runId, kind: .merge).id)
-        guard let r = AutopilotStore.shared.anyRun(runId) else { return }
+        guard let dir = runDir(runId) else { return }
         front()
-        APMerge.shared.open(r.dir)
+        openReview(runId, dir)
+    }
+    // 실행 폴더(있으면) 또는 기록 저장소에 그 실행이 있을 때의 폴더 자리 — 결과 리뷰가 둘 가운데 있는 것으로 그린다
+    private func runDir(_ runId: String) -> String? {
+        if let r = AutopilotStore.shared.anyRun(runId) { return r.dir }
+        guard let p = APRecords.list(autopilotRoot + "/private/records.sqlite", only: runId).runs.first else { return nil }
+        return p.runDir.isEmpty ? autopilotRoot + "/runs/" + runId : p.runDir
     }
     private func front() {
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }

@@ -910,11 +910,12 @@ struct BoardView: View {
         }
     }
 
-    // 화면 아래로 가려진 카드 수와 그중 승인 대기가 있는지
-    private var below: (n: Int, waiting: Bool, first: String?) {
+    // 화면 아래로 가려진 카드 수와 그중 승인 대기가 있는지, 그 카드 안 자율주행 실행 줄에 내 차례가 있는지(기본 보기는 실행 줄을 숨겨 빼고, 디버거 4 고침)
+    private var below: (n: Int, waiting: Bool, turn: Bool, first: String?) {
         let ids = Set(hiddenIds)
         let hidden = shownGroups.filter { ids.contains($0.id) }
-        return (hidden.count, hidden.contains { $0.sessions.contains { $0.state == "waiting" } }, hidden.first?.id)
+        let turn = autopilotView != "basic" && hidden.contains { g in autopilot.runs.contains { $0.covers(g.id) && apMyTurn($0) != nil } }
+        return (hidden.count, hidden.contains { $0.sessions.contains { $0.state == "waiting" } }, turn, hidden.first?.id)
     }
 
     private var titleBlock: some View {
@@ -1104,14 +1105,16 @@ struct BoardView: View {
                 ScrollViewReader { proxy in
                 ScrollView(showsIndicators: true) {
                     VStack(spacing: 12) {
-                        // 끝났고 합치기·승격을 기다리는 실행 — 기본 보기(실행 줄 숨김)에서는 빼되, 도는 실행이 없어 보기 단추가 없을 때는 보인다
-                        if autopilotView != "basic" || runs.isEmpty {
-                            ForEach(autopilot.awaiting) { r in APEndedLine(run: r).equatable().transition(.opacity) }
-                        }
-                        // 자율주행 보기는 실행 카드만, 다른 보기는 카드 없는 실행을 맨 위에. 단위 시계(분)는 1초 시계(EverySecond)로 셈한다
-                        ForEach(autoOnly ? runs : orphans) { r in
+                        // 자율주행 보기는 실행 카드만, 다른 보기는 카드 없는 실행을 맨 위에. 단위 시계(분)는 1초 시계(EverySecond)로 셈한다.
+                        // 도는 실행을 끝난 실행 줄보다 위에, 그 안에서는 내 차례(엔진 꺼짐·직접 하는 중·일시정지 등)를 먼저(디버거 4 고침)
+                        ForEach(apTurnFirst(autoOnly ? runs : orphans)) { r in
                             EverySecond { now in APRunCard(run: r, minutes: r.unitMinutes(now), meters: !usageInHead).equatable() }
                                 .transition(.opacity)
+                        }
+                        // 끝났고 합치기·승격을 기다리는 실행 — 기본 보기(실행 줄 숨김)에서는 빼되, 도는 실행이 없어 보기 단추가 없을 때는 보인다.
+                        // 많으면 "결과 리뷰 기다림 n" 한 줄로 접는다(APEndedBlock, 디버거 4 고침)
+                        if autopilotView != "basic" || runs.isEmpty {
+                            APEndedBlock(ap: autopilot)
                         }
                         ForEach(autoOnly ? [] : shownGroups) { g in
                             GroupCard(g: g,
@@ -1147,15 +1150,17 @@ struct BoardView: View {
                                            startPoint: .top, endPoint: .bottom)
                                 .frame(height: 56)
                                 .allowsHitTesting(false)
-                            let tint = b.waiting ? Palette.color("waiting") : Color.white
+                            // 승인 대기·내 차례(자율주행)가 가려졌으면 눈에 띄는 색으로(승인 대기 색이 먼저)
+                            let strong = b.waiting || b.turn
+                            let tint = b.waiting ? Palette.color("waiting") : b.turn ? Palette.accent : Color.white
                             HStack(spacing: 5) {
                                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
-                                Text(b.waiting ? "아래에 경로 \(b.n)개 더 · 승인 대기 있음" : "아래에 경로 \(b.n)개 더")
+                                Text((["아래에 경로 \(b.n)개 더"] + (b.waiting ? ["승인 대기 있음"] : []) + (b.turn ? ["내 차례 있음"] : [])).joined(separator: " · "))
                                     .boardFont(11, weight: .semibold)
                             }
-                            .foregroundStyle(b.waiting ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
+                            .foregroundStyle(strong ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
                             .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Capsule().fill(b.waiting ? tint.opacity(moreHover ? 1 : 0.9) : tint.opacity(moreHover ? 0.22 : 0.14)))
+                            .background(Capsule().fill(strong ? tint.opacity(moreHover ? 1 : 0.9) : tint.opacity(moreHover ? 0.22 : 0.14)))
                             .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 0.5))
                             .contentShape(Capsule())
                             .onTapGesture {

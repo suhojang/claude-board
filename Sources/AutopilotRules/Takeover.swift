@@ -284,6 +284,31 @@ func apCardID(_ kind: String, _ files: [String], _ now: [String: String]) -> Str
     "takeover-\(kind)-" + String(apFNV64(files.map { "\($0)=\(now[$0] ?? "-")" }.joined(separator: "\n")).prefix(12))
 }
 
+// 돌려주지 못한 까닭(apGivebackCheck 의 blocks)에 끼운 가지 이름 — 보드가 화면 낱말로 바꿀 때 keep 으로 넘긴다(2026-12-07 2차 최종 검토:
+// 사람이 만든 가지 "카드-수정" 이 "질문-수정" 으로 바뀌었다). 아래 글 꼴의 자리에서만 읽는다(가지 이름에는 빈칸이 없다)
+public func apGivebackBlockKeep(_ block: String) -> [String] {
+    var out: [String] = []
+    // 표지 바로 앞 낱말(빈칸까지)
+    func before(_ marker: String) {
+        var from = block.startIndex
+        while let r = block.range(of: marker, range: from..<block.endIndex) {
+            var i = r.lowerBound
+            while i > block.startIndex, block[block.index(before: i)] != " " { i = block.index(before: i) }
+            let t = String(block[i..<r.lowerBound])
+            if !t.isEmpty, !out.contains(t) { out.append(t) }
+            from = r.upperBound
+        }
+    }
+    before(" 에서 ")              // 이어받은 동안 가지가 <가지> 에서 … · 이어받기 전 커밋(…)이 <가지> 에서 빠졌습니다
+    before(" 로 바뀌었습니다")     // … 에서 <가지> 로 바뀌었습니다
+    before(" 로 돌아온 뒤")       // <가지> 로 돌아온 뒤 돌려주세요
+    if let x = block.range(of: "자율주행 가지("), let y = block.range(of: ")로 돌아온", range: x.upperBound..<block.endIndex) {
+        let t = String(block[x.upperBound..<y.lowerBound])   // 가지가 아닌 커밋에 걸려 있습니다. 자율주행 가지(<가지>)로 …
+        if !t.isEmpty, !t.contains(" "), !out.contains(t) { out.append(t) }
+    }
+    return out
+}
+
 // 돌려줄 때(엔진, giveback 을 받을 때 · 보드는 엔진이 남긴 결과를 그린다). accepted: 사람이 "그대로 돌려주기"로 답한 카드 id.
 // 막는 것: 그 세션 id 의 claude 가 아직 돎(강제로 끄지 않음), 저장소가 엔진이 걸어 둔 가지에 있지 않음(가지를 바꿈·가지가 아닌 커밋), 이어받기 전 커밋이 빠짐,
 // 저장소를 읽지 못함. 물을 것(카드): 하네스(CLAUDE.md·.claude/·.mcp.json)·판정 시나리오 원본을 바꿈 — 하네스 바뀜은 판정 놓침 기록으로 다음 세트 이어 쓰기에 넘기고,

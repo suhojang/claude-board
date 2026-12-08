@@ -62,29 +62,29 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
 <p class="mark">자율주행 보고서</p>
 <h1>&lt;script&gt;alert(1)&lt;/script&gt; 실행, 줄표</h1>
 <p class="meta">zz&quot;&gt;&lt;img src=x onerror=alert(1)&gt; · 2026년 10월 30일 09:00 ~ 10월 30일 09:30 · 모델 &lt;b&gt;sonnet&lt;/b&gt; · 실행 <code>20261030-1000-zz-evil</code></p>
-<div class="chips"><span class="chip ok">끝남</span><span class="chip">1개 중 0개 통과</span><span class="chip fail">미통과 1</span></div>
+<div class="chips"><span class="chip ok">끝남</span><span class="chip">1개 중 0개 성공</span><span class="chip fail">실패 1</span></div>
 <p>끝, 났습니다exe.txt</p>
 <dl>
 <dt>걸린 시간</dt><dd>30분</dd>
-<dt>일한 시간</dt><dd>10분 (단위 시계 합, 대기·일시정지 뺌)</dd>
+<dt>일한 시간</dt><dd>10분 (할 일마다 일한 시간의 합, 대기·일시정지 뺌)</dd>
 <dt>비용</dt><dd>0.10 USD</dd>
-<dt>어디서</dt><dd>원래 작업 트리 · 저장소 <code>zz-evil</code></dd>
+<dt>어디서</dt><dd>원래 폴더에서 · 저장소 <code>zz-evil</code></dd>
 <dt>자율주행 가지</dt><dd><code>autopilot/20261030-1000-zz-evil</code> (출발 zz-evil: live&quot;&gt;&lt;script&gt;x&lt;/script&gt;)</dd>
-<dt>하네스</dt><dd>출발 때와 다름 1곳</dd>
+<dt>프로젝트 규칙</dt><dd>출발 때와 다름 1곳</dd>
 <dt>움직인 기존 가지</dt><dd><code>zz-evil main&lt;i&gt;</code></dd>
 <dt>따로 보관한 변경</dt><dd>1번 (읽기 전용 자리에 남은 변경, git stash list 로 봅니다)</dd>
 </dl>
-<details><summary>바뀐 하네스 파일</summary><ul><li><code>~/workspace/zz-evil/CLAUDE.md&lt;script&gt; (바뀜)</code></li></ul></details>
+<details><summary>바뀐 프로젝트 규칙 파일</summary><ul><li><code>~/workspace/zz-evil/CLAUDE.md&lt;script&gt; (바뀜)</code></li></ul></details>
 </header>
-<nav aria-label="단위 차례">
-<h3 class="top">단위</h3>
+<nav aria-label="할 일 차례">
+<h3 class="top">할 일</h3>
 <ol>
-<li><a href="#unit-1">&lt;img src=https://evil.example/a.png&gt; 단위</a> <span class="chip fail">미통과</span></li>
+<li><a href="#unit-1">&lt;img src=https://evil.example/a.png&gt; 단위</a> <span class="chip fail">실패</span></li>
 </ol>
-<figure><figcaption>단위가 돈 때</figcaption><div class="pic"><svg class="tl" viewBox="0 0 640 54" width="640" height="54" role="img" aria-label="단위가 돈 때"><text class="lb" x="0" y="17">단위 1</text><rect class="bar fail" x="89" y="8" width="198" height="12" rx="3"/><line class="ax" x1="70" y1="30" x2="628" y2="30"/><text class="lb" x="70" y="46">09:00</text><text class="lb" x="628" y="46" text-anchor="end">09:30</text></svg></div></figure>
+<figure><figcaption>할 일이 돈 때</figcaption><div class="pic"><svg class="tl" viewBox="0 0 640 54" width="640" height="54" role="img" aria-label="할 일이 돈 때"><text class="lb" x="0" y="17">할 일 1</text><rect class="bar fail" x="89" y="8" width="198" height="12" rx="3"/><line class="ax" x1="70" y1="30" x2="628" y2="30"/><text class="lb" x="70" y="46">09:00</text><text class="lb" x="628" y="46" text-anchor="end">09:30</text></svg></div></figure>
 </nav>
 <section id="unit-1">
-<h2>단위 1. &lt;img src=https://evil.example/a.png&gt; 단위 <span class="chip fail">미통과</span></h2>
+<h2>할 일 1. &lt;img src=https://evil.example/a.png&gt; 단위 <span class="chip fail">실패</span></h2>
 <p class="meta">fix&quot;x · 작업 SHOP-13&lt;b&gt; · 스토리 SHOP-12 · 가지 <code>fix/_SHOP-12/SHOP-13</code> · 일한 시간 10분 · 0.10 USD · 턴 3 · 09:01 ~ 09:11</p>
 <p class="meta">엔진: &lt;script&gt;alert(&#39;reason&#39;)&lt;/script&gt;</p>
 <p class="meta">스토리 가지에 합치지 않음</p>
@@ -117,7 +117,7 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
 </figure>
 <h3>알아 둘 위험</h3>
 <ul class="risk"><li>&lt;style&gt;body{display:none}&lt;/style&gt;</li></ul>
-<h3>사람 몫이라 미룬 것(다음 출발 카드)</h3>
+<h3>남겨 둔 일(사람이 정할 것, 다음 출발 전 질문으로)</h3>
 <ul><li>&lt;style&gt;body{display:none}&lt;/style&gt;: @import url(https://evil.example/x.css);</li></ul>
 <h3>새로 찾은 일(다음 출발 대기열 후보)</h3>
 <ul><li>url(https://evil.example/bg.png): &lt;object data=https://evil.example/x&gt;</li></ul>
@@ -125,12 +125,12 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
 <p>&lt;meta http-equiv=refresh content=0;url=https://evil.example&gt;</p>
 <h3>참고</h3>
 <ul><li>bs: https://example.com\@evil.example/</li><li>data: data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;</li><li>doc: <a href="https://example.com/ok?q=1&amp;r=2" rel="noopener noreferrer">https://example.com/ok?q=1&amp;r=2</a></li><li>http: http://example.com/plain</li><li>jira: javascript:alert(1)</li><li>js2:  JaVaScRiPt:alert(1)</li><li>ssot: https://evil.example/&quot;onmouseover=&quot;alert(1)</li><li>user: https://user:pw@example.com/</li><li>ws: https://exa mple.com/</li></ul>
-<h3>판정</h3>
-<ul><li>1번째: 종료 코드 1 · 3초 · 시간 상한에서 멈춤</li></ul>
-<details><summary>마지막 판정 출력 끝부분</summary><pre>&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;, 끝</pre></details>
+<h3>확인</h3>
+<ul><li>1번째: 종료 코드 1 · 3초 · 시간 한도에서 멈춤</li></ul>
+<details><summary>마지막 확인 출력 끝부분</summary><pre>&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;, 끝</pre></details>
 <h3>허용 범위 밖이라 거부한 일</h3>
 <ul><li>Bash: &lt;b&gt;curl https://evil.example&lt;/b&gt;</li></ul>
 </section>
-<footer>Claude Board 가 결과 기록(모델이 씀)과 엔진 기록으로 그렸습니다. 모델을 부르지 않았고, 바깥 글꼴·스크립트·그림 없이 이 파일 하나로 보입니다. 단위의 통과·미통과는 엔진의 판정입니다. 모델 글의 긴 줄표는 쉼표로 바꿔 옮겼습니다. 그린 때 2026년 10월 30일 10:00 · 바탕 실행 폴더.</footer>
+<footer>Claude Board 가 결과 기록(모델이 씀)과 엔진 기록으로 그렸습니다. 모델을 부르지 않았고, 바깥 글꼴·스크립트·그림 없이 이 파일 하나로 보입니다. 할 일의 성공·실패는 엔진이 확인 방법을 돌려 정합니다. 모델 글의 긴 줄표는 쉼표로 바꿔 옮겼습니다. 그린 때 2026년 10월 30일 10:00 · 바탕 실행 폴더.</footer>
 </body>
 </html>

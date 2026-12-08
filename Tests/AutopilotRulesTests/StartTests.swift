@@ -18,7 +18,7 @@ private let settingsRows: [SettingsRow] = [
     .init(note: "전체 모델 이름도 꼴이면 된다", model: "claude-sonnet-4-6[1m]", week: 0.6, five: 1, want: []),
     .init(note: "빈 모델", model: "", week: 0.8, five: 0.95, want: ["모델이 비었습니다"]),
     .init(note: "빈칸이 든 모델", model: "opus 4", week: 0.8, five: 0.95, want: ["모델 이름 꼴이 아닙니다: opus 4"]),
-    .init(note: "멈출 선 0%·101%", model: "haiku", week: 0, five: 1.01, want: ["멈출 선 주간 값은 1~100% 입니다", "멈출 선 5시간 값은 1~100% 입니다"]),
+    .init(note: "멈출 선 0%·101% (2차 단계 3: 화면 낱말 한도선)", model: "haiku", week: 0, five: 1.01, want: ["한도선 주간 값은 1~100% 입니다", "한도선 5시간 값은 1~100% 입니다"]),
 ]
 
 @Suite("자율주행 출발 확인: 설정 줄 바꾸기") struct SettingsTests {
@@ -158,6 +158,8 @@ struct PurgeRow: Row {
     var worktree = false
     var draft = false
     var exists = true
+    var records = true
+    var branches = false
     let want: String     // "ok" / "gone" / 까닭
 }
 private let purgeRows: [PurgeRow] = [
@@ -165,11 +167,17 @@ private let purgeRows: [PurgeRow] = [
     .init(note: "중단·오류로 끝난 실행도", state: "stopped", want: "ok"),
     .init(note: "이미 지움", exists: false, want: "gone"),
     .init(note: "도는 실행", state: "running", want: "끝나지 않은 실행입니다"),
-    .init(note: "끝 정리 전", wrapped: false, want: "엔진이 끝 정리를 마치지 않았습니다(하네스 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)"),
-    .init(note: "합치기 기다림", merge: true, want: "합치기·승격이 남았습니다. 합치기·승격이 이 실행 폴더의 기록을 쓰므로 합치거나 버린 뒤에 지웁니다"),
-    .init(note: "따로 작업 트리가 남음", worktree: true,
-          want: "따로 작업 트리(~/.claude-board/worktrees/20261030-0100-zz-todo)가 남아 있습니다. 합치기·승격에서 버리거나 합친 뒤에 지웁니다"),
-    .init(note: "출발 준비가 이어 가는 중", draft: true, want: "출발 준비가 이 실행을 이어 가는 중입니다(남은 단위의 정의를 이 실행 폴더에서 읽습니다)"),
+    .init(note: "끝 정리 전(2차 낱말: 하네스 → 프로젝트 규칙)", wrapped: false, want: "엔진이 끝 정리를 마치지 않았습니다(프로젝트 규칙 검사·기록 저장소 쓰기가 실행 폴더를 씁니다)"),
+    .init(note: "기록 저장소에 행이 없음(2차 검토 G2: 끝 기록을 쓰지 못해도 wrapped, 실행 폴더가 하나뿐인 사본)", records: false,
+          want: "기록 저장소에 이 실행의 결과가 없습니다. 실행 폴더가 하나뿐인 사본이라 지우지 않습니다"),
+    .init(note: "기록 저장소에 행이 없어도 이미 지운 것은 gone", exists: false, records: false, want: "gone"),
+    .init(note: "합치기 기다림(2차 낱말: 합치기·승격 → 합치기·결과 리뷰)", merge: true, want: "합치기가 남았습니다. 합치기가 이 실행 폴더의 기록을 쓰므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다"),
+    .init(note: "따로 작업 트리가 남음(2차 낱말: 자율주행 작업 폴더·결과 리뷰)", worktree: true,
+          want: "자율주행 작업 폴더(~/.claude-board/worktrees/20261030-0100-zz-todo)가 남아 있습니다. 결과 리뷰에서 버리거나 합친 뒤에 지웁니다"),
+    .init(note: "2차 최종 검토: 원래 폴더 모드로 커밋 없이 끝나 버리지 않은 가지가 남음(작업 폴더가 없어 위 줄로 막히지 않던 틈). 디버거 다시 재현 N2: 끝 기록만 본다는 글", branches: true,
+          want: "이 실행의 가지가 남아 있습니다(끝날 때 커밋 없음). 지우면 보드에서 가지를 합치거나 버릴 수 없으므로 결과 리뷰에서 합치거나 버린 뒤에 지웁니다"),
+    .init(note: "가지가 남았어도 이미 지운 것은 gone", exists: false, branches: true, want: "gone"),
+    .init(note: "출발 준비가 이어 가는 중(2차 낱말: 단위 → 할 일)", draft: true, want: "출발 준비가 이 실행을 이어 가는 중입니다(남은 할 일의 정의를 이 실행 폴더에서 읽습니다)"),
     .init(note: "기록의 실행 폴더가 뿌리 밖(옛 자리에서 옮겨 담은 실행)", runDir: "/Users/u/.claude/notifier/autopilot/runs/20261030-0100-zz-todo",
           want: "실행 폴더가 이 보드의 자율주행 뿌리 밖(/Users/u/.claude/notifier/autopilot/runs/20261030-0100-zz-todo)이라 보드에서 지우지 않습니다"),
     .init(note: "id 와 폴더 이름이 다름", runDir: "/R/autopilot/runs/other", want: "실행 폴더가 이 보드의 자율주행 뿌리 밖(/R/autopilot/runs/other)이라 보드에서 지우지 않습니다"),
@@ -178,7 +186,8 @@ private let purgeRows: [PurgeRow] = [
 ]
 
 private func input(_ r: PurgeRow) -> APPurgeInput {
-    APPurgeInput(run: r.run, root: "/R/autopilot", runDir: r.runDir, state: r.state, wrapped: r.wrapped, mergeWaiting: r.merge, worktreeLeft: r.worktree, inDraft: r.draft, exists: r.exists)
+    APPurgeInput(run: r.run, root: "/R/autopilot", runDir: r.runDir, state: r.state, wrapped: r.wrapped, mergeWaiting: r.merge, worktreeLeft: r.worktree, inDraft: r.draft, exists: r.exists, inRecords: r.records,
+                 branchesLeft: r.branches)
 }
 
 private final class FakeRaw: APRawFiles, @unchecked Sendable {
@@ -232,7 +241,12 @@ private struct FakeClock: APClock { let now: Date }
         #expect(try JSONDecoder().decode(APPurgeRecord.self, from: try #require(g.records[r.run])).error == "권한 없음")
         let h = FakeRaw(["/R/autopilot/runs/20261030-0100-zz-todo"])
         var m = r; m.merge = true
-        #expect(apPurgeRaw(input(m), files: h, clock: FakeClock(now: Date())).error?.hasPrefix("합치기·승격이 남았습니다") == true && h.removed.isEmpty)
+        #expect(apPurgeRaw(input(m), files: h, clock: FakeClock(now: Date())).error?.hasPrefix("합치기가 남았습니다") == true && h.removed.isEmpty)
+        // 2차 검토 G2: 기록 저장소에 행이 없으면 유스케이스도 다시 확인해 지우지 않는다(기록도 쓰지 않음)
+        let k = FakeRaw(["/R/autopilot/runs/20261030-0100-zz-todo"])
+        var q = r; q.records = false
+        let c = apPurgeRaw(input(q), files: k, clock: FakeClock(now: Date()))
+        #expect(!c.ok && k.removed.isEmpty && k.records.isEmpty && c.error?.hasPrefix("기록 저장소에 이 실행의 결과가 없습니다") == true)
     }
 }
 

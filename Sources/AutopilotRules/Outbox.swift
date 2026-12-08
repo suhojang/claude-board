@@ -261,7 +261,12 @@ private func day(_ ts: Double?, _ f: String, _ tz: TimeZone) -> String {
     return d.string(from: Date(timeIntervalSince1970: ts))
 }
 
-// 보고서 글 본문(Confluence·Notion) — 첫 줄 표지, Notion 이면 요청자, 요약·단위 목록·넘김, 첨부 안내, 글 번호
+// 보고서 글의 할 일 상태 — 첨부 report.html(Report.swift unitLabel)·보드 화면과 같은 2차 낱말(2차 검토 G6: Confluence 페이지 본문과 첨부의 낱말을 맞춤).
+// Jira 단위 댓글(apCommentDoc)·티켓 글·webhook 알림은 옛 낱말 그대로(apUnitStatusLabel)
+private let reportStatusLabel = ["done": "성공", "failed": "실패", "capped": "한도에서 멈춤", "skipped": "건너뜀", "stopped": "중단", "pending": "대기", "running": "진행 중"]
+
+// 보고서 글 본문(Confluence·Notion) — 첫 줄 표지, Notion 이면 요청자, 요약·할 일 목록·넘김, 첨부 안내, 글 번호.
+// 낱말은 첨부 report.html 과 같은 2차 낱말(할 일·성공·실패·한도에서 멈춤·남겨 둔 일·프로젝트 규칙, 2차 검토 G6)
 public func apReportDoc(_ r: APReportRun, notion: Bool, attachment: Bool, requester: String, itemID: String, title: String) -> APDoc {
     var b: [APBlock] = [.paragraph([.text(apDocMarker, bold: true)])]
     if notion {
@@ -271,9 +276,9 @@ public func apReportDoc(_ r: APReportRun, notion: Bool, attachment: Bool, reques
     // 제목은 받는 쪽 페이지 제목 칸으로 간다(본문에 다시 쓰지 않음 — 첫 줄은 늘 표지)
     let n = r.units.count
     let k = { (s: String) in r.units.filter { $0.status == s }.count }
-    var line = "대기열 \(n)개 가운데 \(k("done"))개 통과"
-    if k("failed") > 0 { line += ", \(k("failed"))개 미통과" }
-    if k("capped") > 0 { line += ", 상한 \(k("capped"))" }
+    var line = "할 일 \(n)개 중 \(k("done"))개 성공"
+    if k("failed") > 0 { line += ", \(k("failed"))개 실패" }
+    if k("capped") > 0 { line += ", 한도에서 멈춤 \(k("capped"))" }
     if k("skipped") > 0 { line += ", 건너뜀 \(k("skipped"))" }
     if k("stopped") > 0 { line += ", 중단 \(k("stopped"))" }
     let sec = r.units.reduce(0) { $0 + $1.activeSec }, cost = r.units.reduce(0) { $0 + $1.cost }
@@ -286,16 +291,16 @@ public func apReportDoc(_ r: APReportRun, notion: Bool, attachment: Bool, reques
     b.append(.paragraph([.text(who, bold: false)]))
     if !r.units.isEmpty {
         b.append(.bullets(r.units.map { u in
-            var s: [APSpan] = [.text((u.title.isEmpty ? "단위 \(u.n)" : u.title) + ": ", bold: false), .text(apUnitStatusLabel(u.status), bold: true)]
+            var s: [APSpan] = [.text((u.title.isEmpty ? "할 일 \(u.n)" : u.title) + ": ", bold: false), .text(reportStatusLabel[u.status] ?? u.status, bold: true)]
             if !u.task.isEmpty { s.append(.text(" · \(u.task)", bold: false)) }
             return s
         }))
     }
     let parked = r.units.reduce(0) { $0 + ($1.result?.nextStart.count ?? 0) }, found = r.units.reduce(0) { $0 + ($1.result?.newWork.count ?? 0) }
-    let harness = r.harnessSame.map { $0 ? "하네스 출발 때와 같음" : "하네스 출발 때와 다름" } ?? "하네스 확인 기록 없음"
-    b.append(.paragraph([.text("미룬 사람 몫 \(parked) · 새로 찾은 일 \(found) · \(harness)", bold: false)]))
-    b.append(.paragraph([.text(attachment ? "흐름 그림과 단위별 기록은 첨부한 보고서(report.html)에 있습니다."
-                                : "흐름 그림과 단위별 기록은 보드의 실행 보고서에 있습니다(이 글에는 첨부하지 않았습니다).", bold: false)]))
+    let harness = r.harnessSame.map { $0 ? "프로젝트 규칙 출발 때와 같음" : "프로젝트 규칙 출발 때와 다름" } ?? "프로젝트 규칙 끝 검사 기록 없음"
+    b.append(.paragraph([.text("남겨 둔 일 \(parked) · 새로 찾은 일 \(found) · \(harness)", bold: false)]))
+    b.append(.paragraph([.text(attachment ? "흐름 그림과 할 일별 기록은 첨부한 보고서(report.html)에 있습니다."
+                                : "흐름 그림과 할 일별 기록은 보드의 실행 보고서에 있습니다(이 글에는 첨부하지 않았습니다).", bold: false)]))
     b.append(.paragraph([.text("보드 글 번호 \(r.id)/\(itemID)", bold: false)]))
     return apDocClamp(APDoc(b))
 }

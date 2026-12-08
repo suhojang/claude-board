@@ -313,8 +313,9 @@ private let webhookRows: [WebhookRow] = [
             #expect(!lines.joined().contains("—"))
         }
         #expect(apDocPlainLines(item(.notion).doc)[1] == "요청자: 김요청")
-        #expect(apDocPlainLines(item(.confluence).doc).contains("흐름 그림과 단위별 기록은 첨부한 보고서(report.html)에 있습니다."))
-        #expect(apDocPlainLines(item(.notion).doc).contains("흐름 그림과 단위별 기록은 보드의 실행 보고서에 있습니다(이 글에는 첨부하지 않았습니다)."))
+        // 보고서 글은 첨부 report.html 과 같은 2차 낱말(2차 검토 G6)
+        #expect(apDocPlainLines(item(.confluence).doc).contains("흐름 그림과 할 일별 기록은 첨부한 보고서(report.html)에 있습니다."))
+        #expect(apDocPlainLines(item(.notion).doc).contains("흐름 그림과 할 일별 기록은 보드의 실행 보고서에 있습니다(이 글에는 첨부하지 않았습니다)."))
     }
 
     @Test("악성 견본 — 저장 형식에 태그·매크로·위험한 링크가 새지 않는다")

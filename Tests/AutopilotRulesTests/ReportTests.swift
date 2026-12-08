@@ -380,10 +380,10 @@ private func safety(_ html: String) -> [String] {
 
     @Test("기록 저장소 바탕이면 바닥 글이 알려 준다, 단위가 없으면 그 말")
     func 바탕() {
-        #expect(render("sample-run.json", origin: .records).contains("바탕 기록 저장소(실행 폴더를 지워 판정 출력은 없습니다)"))
+        #expect(render("sample-run.json", origin: .records).contains("바탕 기록 저장소(실행 폴더를 지워 확인 출력은 없습니다)"))
         var r = APReportRun(); r.id = "빈"
         let h = apReportHTML(r, at: 0, tz: seoul)
-        #expect(h.contains("단위 기록이 없습니다") && !h.contains("<nav") && safety(h) == [])
+        #expect(h.contains("할 일 기록이 없습니다") && !h.contains("<nav") && safety(h) == [])
     }
 }
 

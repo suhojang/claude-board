@@ -77,11 +77,12 @@ public func apSlotStateText(_ r: APSlotRow) -> String {
     }
 }
 
-// 줄의 %p 글자 — 도는 중은 잡은 %p 와 쓴 %p, 기다림은 잡으려는 %p, 죽은 엔진의 자리는 남은 몫(엔진이 지울 때까지 다른 실행의 판정에 들지 않음)
+// 줄의 %p 글자 — 도는 중은 잡은 %p 와 쓴 %p, 기다림은 잡으려는 %p, 죽은 엔진의 자리는 남은 몫(엔진이 지울 때까지 다른 실행의 판정에 들지 않음).
+// 보드에만 보이는 글이라 화면 낱말로(2차 낱말: 판정 → 한도선 계산)
 public func apSlotPPText(_ r: APSlotRow) -> String {
     switch r.state {
     case .running: "\(apPPText(r.pp))%p 잡음(쓴 \(apPPText(r.used))%p)"
     case .waiting: "\(apPPText(r.pp))%p 기다림"
-    case .dead: "\(apPPText(r.pp))%p(쓴 \(apPPText(r.used))%p) · 판정에 들지 않음, 다음 판정이 지움"
+    case .dead: "\(apPPText(r.pp))%p(쓴 \(apPPText(r.used))%p) · 한도선 계산에 들지 않음, 다음 계산 때 지움"
     }
 }

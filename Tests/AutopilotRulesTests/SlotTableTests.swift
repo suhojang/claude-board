@@ -71,7 +71,7 @@ private let tableRows: [SlotTableRow] = [
         let t = apSlotTable(slots: [slot("a", .hold, pp: 5, used: 1.25, since: T - 300), slot("b", .wait, pp: 2.5, since: T - 10),
                                     slot("c", .hold, pp: 4, used: 4, since: T - 3000, beat: T - 2000)], claims: [], activeRuns: 2, viewing: nil, now: T)
         #expect(t.rows.map(apSlotStateText) == ["도는 중", "기다림 1번째", "죽은 엔진의 자리"])
-        #expect(t.rows.map(apSlotPPText) == ["5%p 잡음(쓴 1.3%p)", "2.5%p 기다림", "4%p(쓴 4%p) · 판정에 들지 않음, 다음 판정이 지움"])
+        #expect(t.rows.map(apSlotPPText) == ["5%p 잡음(쓴 1.3%p)", "2.5%p 기다림", "4%p(쓴 4%p) · 한도선 계산에 들지 않음, 다음 계산 때 지움"])
         #expect(t.rows[1].used == 0, "기다림 줄은 쓴 몫이 없다")
     }
 }

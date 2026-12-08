@@ -62,29 +62,29 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
 <p class="mark">자율주행 보고서</p>
 <h1>todo-api 마감일 묶음</h1>
 <p class="meta">todo-api · 2026년 10월 30일 09:00 ~ 10월 30일 12:05 · 모델 sonnet · 실행 <code>20261030-0900-todo-api</code></p>
-<div class="chips"><span class="chip ok">끝남</span><span class="chip">4개 중 1개 통과</span><span class="chip fail">미통과 1</span><span class="chip cap">상한에서 멈춤 1</span><span class="chip">건너뜀 1</span></div>
+<div class="chips"><span class="chip ok">끝남</span><span class="chip">4개 중 1개 성공</span><span class="chip fail">실패 1</span><span class="chip cap">한도에서 멈춤 1</span><span class="chip">건너뜀 1</span></div>
 <p>대기열의 단위를 모두 마쳤습니다.</p>
 <dl>
 <dt>걸린 시간</dt><dd>3시간 5분</dd>
-<dt>일한 시간</dt><dd>1시간 44분 (단위 시계 합, 대기·일시정지 뺌)</dd>
+<dt>일한 시간</dt><dd>1시간 44분 (할 일마다 일한 시간의 합, 대기·일시정지 뺌)</dd>
 <dt>비용</dt><dd>3.41 USD</dd>
-<dt>어디서</dt><dd>따로 작업 트리 · 저장소 <code>todo-api</code></dd>
+<dt>어디서</dt><dd>원래 폴더는 그대로(따로 작업 폴더에서) · 저장소 <code>todo-api</code></dd>
 <dt>자율주행 가지</dt><dd><code>autopilot/20261030-0900-todo-api</code> (출발 todo-api: live)</dd>
-<dt>하네스</dt><dd>출발 때와 같음 (파일 3개)</dd>
+<dt>프로젝트 규칙</dt><dd>출발 때와 같음 (파일 3개)</dd>
 </dl>
 </header>
-<nav aria-label="단위 차례">
-<h3 class="top">단위</h3>
+<nav aria-label="할 일 차례">
+<h3 class="top">할 일</h3>
 <ol>
-<li><a href="#unit-1">할 일에 마감일 칸 더하기</a> <span class="chip ok">통과</span></li>
-<li><a href="#unit-2">마감 지난 할 일 알림</a> <span class="chip fail">미통과</span></li>
-<li><a href="#unit-3">목록 정렬 고침</a> <span class="chip cap">상한에서 멈춤</span></li>
+<li><a href="#unit-1">할 일에 마감일 칸 더하기</a> <span class="chip ok">성공</span></li>
+<li><a href="#unit-2">마감 지난 할 일 알림</a> <span class="chip fail">실패</span></li>
+<li><a href="#unit-3">목록 정렬 고침</a> <span class="chip cap">한도에서 멈춤</span></li>
 <li><a href="#unit-4">알림 설정 화면</a> <span class="chip">건너뜀</span></li>
 </ol>
-<figure><figcaption>단위가 돈 때</figcaption><div class="pic"><svg class="tl" viewBox="0 0 640 114" width="640" height="114" role="img" aria-label="단위가 돈 때"><text class="lb" x="0" y="17">단위 1</text><rect class="bar ok" x="73" y="8" width="82" height="12" rx="3"/><text class="lb" x="0" y="37">단위 2</text><rect class="bar fail" x="158" y="28" width="168" height="12" rx="3"/><text class="lb" x="0" y="57">단위 3</text><rect class="bar cap" x="329" y="48" width="98" height="12" rx="3"/><text class="lb" x="0" y="77">단위 4</text><rect class="bar " x="427" y="68" width="3" height="12" rx="3"/><line class="ax" x1="70" y1="90" x2="628" y2="90"/><text class="lb" x="70" y="106">09:00</text><text class="lb" x="628" y="106" text-anchor="end">12:05</text></svg></div></figure>
+<figure><figcaption>할 일이 돈 때</figcaption><div class="pic"><svg class="tl" viewBox="0 0 640 114" width="640" height="114" role="img" aria-label="할 일이 돈 때"><text class="lb" x="0" y="17">할 일 1</text><rect class="bar ok" x="73" y="8" width="82" height="12" rx="3"/><text class="lb" x="0" y="37">할 일 2</text><rect class="bar fail" x="158" y="28" width="168" height="12" rx="3"/><text class="lb" x="0" y="57">할 일 3</text><rect class="bar cap" x="329" y="48" width="98" height="12" rx="3"/><text class="lb" x="0" y="77">할 일 4</text><rect class="bar " x="427" y="68" width="3" height="12" rx="3"/><line class="ax" x1="70" y1="90" x2="628" y2="90"/><text class="lb" x="70" y="106">09:00</text><text class="lb" x="628" y="106" text-anchor="end">12:05</text></svg></div></figure>
 </nav>
 <section id="unit-1">
-<h2>단위 1. 할 일에 마감일 칸 더하기 <span class="chip ok">통과</span></h2>
+<h2>할 일 1. 할 일에 마감일 칸 더하기 <span class="chip ok">성공</span></h2>
 <p class="meta">개발 · 일한 시간 24분 · 0.82 USD · 턴 14 · 09:01 ~ 09:28</p>
 <p class="headline">할 일마다 마감일을 넣고 고칠 수 있습니다.</p>
 <p class="meta">모델이 적은 결론: 끝냄</p>
@@ -92,8 +92,8 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
 <ul><li>할 일 표에 마감일 칸을 더했습니다.</li><li>할 일 고치기 API 가 마감일을 받습니다.</li><li>지난 날짜는 400 으로 거부합니다.</li></ul>
 <h3>시험</h3>
 <table><thead><tr><th>시험</th><th>결과</th><th>메모</th></tr></thead><tbody>
-<tr><td>마감일 넣기</td><td><span class="chip ok">통과</span></td><td></td></tr>
-<tr><td>지난 날짜 거부</td><td><span class="chip ok">통과</span></td><td>어제 날짜는 400</td></tr>
+<tr><td>마감일 넣기</td><td><span class="chip ok">성공</span></td><td></td></tr>
+<tr><td>지난 날짜 거부</td><td><span class="chip ok">성공</span></td><td>어제 날짜는 400</td></tr>
 <tr><td>시간대 바뀜</td><td><span class="chip">건너뜀</span></td><td>시험 환경에 시간대가 하나뿐입니다</td></tr>
 </tbody></table>
 <h3>바꾼 것</h3>
@@ -127,11 +127,11 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
 <p>마감 지난 할 일 알림을 이어서 합니다.</p>
 <h3>참고</h3>
 <ul><li>commit: a1b2c3d</li><li>jira: TODO-1</li><li>ssot: <a href="https://example.com/todo-api/spec#due" rel="noopener noreferrer">https://example.com/todo-api/spec#due</a></li></ul>
-<h3>판정</h3>
-<ul><li>1번째: 통과(종료 코드 0) · 12초</li></ul>
+<h3>확인</h3>
+<ul><li>1번째: 성공(종료 코드 0) · 12초</li></ul>
 </section>
 <section id="unit-2">
-<h2>단위 2. 마감 지난 할 일 알림 <span class="chip fail">미통과</span></h2>
+<h2>할 일 2. 마감 지난 할 일 알림 <span class="chip fail">실패</span></h2>
 <p class="meta">개발 · 일한 시간 50분 · 1.64 USD · 턴 31 · 09:29 ~ 10:25</p>
 <p class="meta">엔진: 판정을 세 번 했지만 통과하지 못했습니다</p>
 <p class="headline">알림 보내기는 썼지만 시험 하나가 계속 실패합니다.</p>
@@ -160,20 +160,20 @@ footer{color:var(--muted);font-size:12px;margin:16px 4px 0}
     end
     Note right of M: 보낼 주소는 정하지 않음</pre></details>
 </figure>
-<h3>사람 몫이라 미룬 것(다음 출발 카드)</h3>
+<h3>남겨 둔 일(사람이 정할 것, 다음 출발 전 질문으로)</h3>
 <ul><li>알림 보낼 메일 주소: 운영 값이라 사람이 정합니다</li></ul>
 <h3>다음에 할 일</h3>
 <p>메일 보내기 흉내를 고친 뒤 다시 돌립니다.</p>
-<h3>판정</h3>
+<h3>확인</h3>
 <ul><li>1번째: 종료 코드 1 · 9초</li><li>2번째: 종료 코드 1 · 10초</li><li>3번째: 종료 코드 1 · 9초</li></ul>
-<details><summary>마지막 판정 출력 끝부분</summary><pre>FAIL notify.test.ts
+<details><summary>마지막 확인 출력 끝부분</summary><pre>FAIL notify.test.ts
   알림 보내기
     expected 1 call, got 0
 
 Tests: 1 failed, 11 passed</pre></details>
 </section>
 <section id="unit-3">
-<h2>단위 3. 목록 정렬 고침 <span class="chip cap">상한에서 멈춤</span></h2>
+<h2>할 일 3. 목록 정렬 고침 <span class="chip cap">한도에서 멈춤</span></h2>
 <p class="meta">고침 · 일한 시간 30분 · 0.95 USD · 턴 22 · 10:26 ~ 10:58</p>
 <p class="meta">엔진: 단위 시계 상한(30분)에 닿아 멈췄습니다</p>
 <p class="empty">결과 기록이 없습니다(모델이 남기지 않았습니다).</p>
@@ -181,11 +181,11 @@ Tests: 1 failed, 11 passed</pre></details>
 <ul><li>Bash: git push origin live</li></ul>
 </section>
 <section id="unit-4">
-<h2>단위 4. 알림 설정 화면 <span class="chip">건너뜀</span></h2>
+<h2>할 일 4. 알림 설정 화면 <span class="chip">건너뜀</span></h2>
 <p class="meta">개발 · 일한 시간 0분 · 0.00 USD · 10:58 ~ 10:58</p>
 <p class="meta">엔진: 기대는 앞 단위(마감 지난 할 일 알림)가 통과하지 않아 건너뜁니다</p>
-<p class="empty">결과 기록이 없습니다(단위를 시작하지 않았습니다).</p>
+<p class="empty">결과 기록이 없습니다(할 일을 시작하지 않았습니다).</p>
 </section>
-<footer>Claude Board 가 결과 기록(모델이 씀)과 엔진 기록으로 그렸습니다. 모델을 부르지 않았고, 바깥 글꼴·스크립트·그림 없이 이 파일 하나로 보입니다. 단위의 통과·미통과는 엔진의 판정입니다. 모델 글의 긴 줄표는 쉼표로 바꿔 옮겼습니다. 그린 때 2026년 10월 30일 12:10 · 바탕 실행 폴더.</footer>
+<footer>Claude Board 가 결과 기록(모델이 씀)과 엔진 기록으로 그렸습니다. 모델을 부르지 않았고, 바깥 글꼴·스크립트·그림 없이 이 파일 하나로 보입니다. 할 일의 성공·실패는 엔진이 확인 방법을 돌려 정합니다. 모델 글의 긴 줄표는 쉼표로 바꿔 옮겼습니다. 그린 때 2026년 10월 30일 12:10 · 바탕 실행 폴더.</footer>
 </body>
 </html>
