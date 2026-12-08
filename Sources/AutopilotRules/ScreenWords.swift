@@ -301,10 +301,31 @@ public func apScreenTail(_ text: String) -> String? {
     return t.isEmpty ? nil : t
 }
 
+// 엔진 보안 글(「보안: …」, 3.4.1 의 git 자리 바뀜·하네스 바뀜·이어받기 막힘)의 괄호 안 — 바뀐 자리·파일 목록이라 경로가 든다. 빈칸 든 폴더 이름
+// ("결제 카드 2/.git")이 낱말 바꾸기에 걸리지 않게 통째로 끼운 값으로 둔다(경로는 원문 그대로, 3.4.1 합칠 때 리뷰 S1). 「보안:」 뒤 같은 줄의
+// 맨 바깥 괄호마다(안에 괄호가 겹쳐도 짝을 맞춤). 괄호 밖 엔진 글("하네스가 출발 때와 달라")은 그대로 화면 낱말로 바뀐다
+public func apSecurityKeep(_ text: String) -> [String] {
+    var out: [String] = []
+    var rest = Substring(text)
+    while let r = rest.range(of: "보안:") {
+        let line = rest[r.upperBound...].prefix { $0 != "\n" }
+        var depth = 0, start: Substring.Index?
+        for i in line.indices {
+            if line[i] == "(" { if depth == 0 { start = line.index(after: i) }; depth += 1 }
+            else if line[i] == ")", depth > 0 {
+                depth -= 1
+                if depth == 0, let a = start { out.append(String(line[a..<i])); start = nil }
+            }
+        }
+        rest = rest[line.endIndex...]
+    }
+    return out
+}
+
 // 화면 낱말로 — keep 은 쓰는 곳이 끼운 사람·모델의 글(할 일 제목·까닭·인용 등). 빈 글·앞뒤 빈칸만 다른 값은 같은 것으로 본다
 public func apScreenWords(_ text: String, keep: [String] = []) -> String {
     var s = Array(text)
-    let keeps = keep.map { Array($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.filter { !$0.isEmpty }
+    let keeps = (keep + apSecurityKeep(text)).map { Array($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.filter { !$0.isEmpty }
     for (old, new) in apScreenTable {
         let o = Array(old), nw = Array(new)
         guard s.count >= o.count, String(s).contains(old) else { continue }

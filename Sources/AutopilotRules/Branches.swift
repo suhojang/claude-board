@@ -301,15 +301,62 @@ public func apDiscardRows(source: String, repo: String, branch: String, fate: AP
 // 같으면 same, 끝 머리가 지금 머리의 조상이면 끝난 뒤 앞으로만 간 가지(사람이 손 커밋을 더함) ahead, 아니면(다시 만들어짐·되감김·끝 머리 기록 없음·
 // 조상인지 모름) rewritten. 엔진은 same 만 이 실행의 가지로 움직였고, ahead 를 rewritten 처럼 "다시 만들어진 것"이라 불러 이어 간 실행이 없으면
 // 정리할 자리가 없었다 — 이제 ahead 는 사람이 지금 머리를 보고 받아들이면(accepted == 지금 머리) 손 커밋까지 이 실행의 가지로 움직인다
+// 리뷰 F2: 끝 머리가 조상인 것만으로는 이어 간 실행이 같은 이름으로 다시 만든 가지(지운 뒤 live 머리에서 — live 가 끝 머리를 품으면 조상)도 ahead 가
+// 되었다. 그래서 그 가지의 reflog 가 실행이 끝나기 전부터 이어지고(가장 오랜 줄의 시각 ≤ 끝난 시각) 끝 머리를 품을 때만 ahead 다. git 은 가지를 지우면
+// reflog 도 지우므로 다시 만든 가지의 reflog 는 끝난 뒤의 "Created" 줄부터다. reflog 를 못 읽거나 없으면(logAllRefUpdates 끔 등) rewritten(닫힌 쪽)
 public enum APBranchDrift: Equatable, Sendable { case same, ahead, rewritten }
-public func apBranchDrift(end: String?, now: String, endIsAncestor: () -> Bool?) -> APBranchDrift {
+public struct APReflogEntry: Equatable, Sendable {
+    public let sha: String
+    public let at: Double
+    public init(sha: String, at: Double) { self.sha = sha; self.at = at }
+}
+// git reflog show --date=unix --format='%H %gd' refs/heads/<가지> 출력("<sha> <가지>@{<초>}" 줄마다). 꼴이 다른 줄이 있으면 nil
+public func apParseReflog(_ out: String) -> [APReflogEntry]? {
+    var log: [APReflogEntry] = []
+    for line in out.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+        guard let sp = line.firstIndex(of: " "), let o = line.lastIndex(of: "{"), line.hasSuffix("}") else { return nil }
+        let sha = String(line[..<sp]), secs = line[line.index(after: o)..<line.index(before: line.endIndex)]
+        guard sha.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil, let at = Double(secs) else { return nil }
+        log.append(APReflogEntry(sha: sha, at: at))
+    }
+    return log
+}
+public func apBranchDrift(end: String?, now: String, endedAt: Double?, endIsAncestor: () -> Bool?, reflog: () -> [APReflogEntry]?) -> APBranchDrift {
     guard let end, !end.isEmpty else { return .rewritten }
     if end == now { return .same }
-    return endIsAncestor() == true ? .ahead : .rewritten
+    guard endIsAncestor() == true, let endedAt, let log = reflog(), let first = log.map(\.at).min(),
+          first <= endedAt, log.contains(where: { $0.sha == end }) else { return .rewritten }
+    return .ahead
 }
 // 엔진이 이 실행의 가지로 움직이는가: same, 또는 ahead 이고 부르는 쪽이 본 머리(finish --accept-ahead <저장소> <가지> <sha>)가 지금 머리와 같을 때
 public func apBranchMoves(_ drift: APBranchDrift, now: String, accepted: String?) -> Bool {
     drift == .same || (drift == .ahead && accepted == now)
+}
+
+// 가지를 지워도 되는가(3.4.1 합칠 때 리뷰 F1): git 의 branch -D 가 막는 것(find_shared_symref)과 같게, 어느 작업 폴더의 HEAD 가 그 가지이거나 그 가지를
+// rebase(rebase-merge·rebase-apply 의 head-name)·bisect(BISECT_START) 하는 중이면 지우지 않는다 — update-ref -d 는 이것을 보지 않아 사람의 rebase 가 깨졌다.
+// dirs 는 저장소의 git 폴더마다(공통 git 폴더와 worktrees/<이름>) 그 파일들의 글. 읽지 못했으면(nil) 지우지 않는다(닫힌 쪽)
+public struct APGitDirMarks: Equatable, Sendable {
+    public var place: String          // 보일 자리(작업 폴더 경로, 모르면 git 폴더)
+    public var head: String?
+    public var rebaseMerge: String?
+    public var rebaseApply: String?
+    public var bisect: String?
+    public init(place: String, head: String? = nil, rebaseMerge: String? = nil, rebaseApply: String? = nil, bisect: String? = nil) {
+        self.place = place; self.head = head; self.rebaseMerge = rebaseMerge; self.rebaseApply = rebaseApply; self.bisect = bisect
+    }
+}
+public func apBranchInUse(_ branch: String, dirs: [APGitDirMarks]?, home: String) -> String? {
+    guard let dirs else { return "작업 폴더 목록을 읽지 못해" }
+    let ref = "refs/heads/" + branch
+    func t(_ s: String?) -> String? { s?.trimmingCharacters(in: .whitespacesAndNewlines) }
+    for d in dirs {
+        let at = apPrepShortPath(d.place, home: home)
+        if t(d.head) == "ref: " + ref { return "작업 폴더(\(at))에 걸려 있어" }
+        if t(d.rebaseMerge) == ref || t(d.rebaseApply) == ref { return "작업 폴더(\(at))에서 rebase 하는 중이라" }
+        if let b = t(d.bisect), b == branch || b == ref { return "작업 폴더(\(at))에서 bisect 하는 중이라" }
+    }
+    return nil
 }
 
 // 저장소 하나의 가지 하나
@@ -400,6 +447,18 @@ public func apDiscardCheck(seen: APDiscardSeen?, refs: [APDiscardRefNow], trees:
     guard !why.isEmpty else { return .go }
     return .refuse("버리지 않았습니다(아무것도 바꾸지 않음). 결과 리뷰가 확인 글을 그린 뒤 가지나 작업 폴더가 바뀌었거나 지금 값을 읽지 못했습니다. "
                    + "결과 리뷰에서 다시 보기를 누르고 새 확인 글을 본 뒤 다시 누릅니다.\n" + why.map { "  - " + $0 }.joined(separator: "\n"))
+}
+
+// 가지 없는 HEAD(가지를 지운 채 이름이 걸린 작업 폴더)의 깨끗함(디버거 affcdc3 재현 1, K1): git status 는 모든 파일을 새로 더한 것으로 보므로 끝 머리와 견준다.
+// index: git diff-index --cached --quiet <끝 머리> --, files: git diff-files --quiet(0 같음·1 다름), others: git ls-files --others --exclude-standard --directory -z
+// (비면 추적하지 않는 파일 없음). 셋 다 같으면 true, 하나라도 다르면 false, 시간 넘음·실패·표준 오류는 모름(nil)
+public func apUnbornClean(index: APGitRead, files: APGitRead, others: APGitRead) -> Bool? {
+    func same(_ r: APGitRead) -> Bool? {
+        guard case .done(let c, _, let err) = r, err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return c == 0 ? true : c == 1 ? false : nil
+    }
+    guard let i = same(index), let f = same(files), let o = apGitReadText(others) else { return nil }
+    return i && f && o.isEmpty
 }
 
 // 무시하는 파일(.gitignore 에 든 .env·node_modules 등) — 버리기가 작업 폴더를 지우면(git worktree remove --force) 함께 지워진다. 막을 까닭은 아니고

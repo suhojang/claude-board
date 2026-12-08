@@ -127,24 +127,41 @@ private let ignoredRows: [(String, APGitRead, APIgnored?)] = [
 }
 
 // 끝난 뒤 앞으로만 간 가지(3.4.1 합칠 때 목록 8, 디버거 91c7dfc 재현 8): 같음·앞으로만 감(손 커밋)·다시 만들어짐을 가르고, 앞으로만 간 가지는
-// 사람이 지금 머리를 받아들였을 때만 엔진이 움직인다
-private let driftRows: [(String, String?, String, Bool?, APBranchDrift)] = [
-    ("끝 머리와 같음", a, a, nil, .same),
-    ("끝 머리가 지금 머리의 조상(손 커밋)", a, b, true, .ahead),
-    ("끝 머리가 조상이 아님(다시 만들어짐·되감김)", a, c, false, .rewritten),
-    ("조상인지 모름(시간 상한·git 실패) → 닫힌 쪽", a, b, nil, .rewritten),
-    ("끝 머리 기록 없음 → 닫힌 쪽", nil, b, true, .rewritten),
-    ("끝 머리가 빈 글 → 닫힌 쪽", "", b, true, .rewritten),
+// 사람이 지금 머리를 받아들였을 때만 엔진이 움직인다. 리뷰 F2: reflog 가 실행이 끝나기 전부터 이어지고 끝 머리를 품을 때만 앞으로만 감
+private let ended = 1_000.0
+private let keptLog = [APReflogEntry(sha: c, at: 500), APReflogEntry(sha: a, at: 900), APReflogEntry(sha: b, at: 1_200)]   // 만든 때(실행 중) → 끝 머리 → 손 커밋
+private let remadeLog = [APReflogEntry(sha: a, at: 1_100), APReflogEntry(sha: b, at: 1_200)]                                // 끝난 뒤 지우고 끝 머리(=live)에서 다시 만듦
+private let driftRows: [(String, String?, String, Bool?, [APReflogEntry]?, APBranchDrift)] = [
+    ("끝 머리와 같음", a, a, nil, nil, .same),
+    ("끝 머리가 조상이고 reflog 가 끝나기 전부터 이어지며 끝 머리를 품음(손 커밋)", a, b, true, keptLog, .ahead),
+    ("F2: 지운 뒤 끝 머리(live)에서 다시 만듦 — reflog 가 끝난 뒤부터라 다시 만들어짐", a, b, true, remadeLog, .rewritten),
+    ("F2: reflog 에 끝 머리가 없음(live 머리에서 다시 만듦)", a, b, true, [APReflogEntry(sha: c, at: 500), APReflogEntry(sha: b, at: 1_200)], .rewritten),
+    ("reflog 를 못 읽음·없음 → 닫힌 쪽", a, b, true, nil, .rewritten),
+    ("reflog 가 비었음 → 닫힌 쪽", a, b, true, [], .rewritten),
+    ("끝 머리가 조상이 아님(다시 만들어짐·되감김)", a, c, false, keptLog, .rewritten),
+    ("조상인지 모름(시간 상한·git 실패) → 닫힌 쪽", a, b, nil, keptLog, .rewritten),
+    ("끝 머리 기록 없음 → 닫힌 쪽", nil, b, true, keptLog, .rewritten),
+    ("끝 머리가 빈 글 → 닫힌 쪽", "", b, true, keptLog, .rewritten),
 ]
 
 @Suite("자율주행 끝난 뒤 앞으로만 간 가지") struct BranchDriftTests {
     @Test("같음·앞으로만 감·다시 만들어짐", arguments: driftRows.indices)
     func 가르기(_ i: Int) {
-        let (note, end, now, anc, want) = driftRows[i]
+        let (note, end, now, anc, log, want) = driftRows[i]
         var asked = false
-        let got = apBranchDrift(end: end, now: now) { asked = true; return anc }
+        let got = apBranchDrift(end: end, now: now, endedAt: ended, endIsAncestor: { asked = true; return anc }, reflog: { log })
         #expect(got == want, "\(note)")
         if end == now { #expect(!asked, "같으면 조상을 묻지 않음") }
+        #expect(apBranchDrift(end: end, now: now, endedAt: nil, endIsAncestor: { anc }, reflog: { log }) != .ahead, "끝난 시각을 모르면 앞으로만 감이 아님")
+    }
+
+    @Test("reflog 읽기(git reflog show --date=unix --format='%H %gd')")
+    func 리플로그() {
+        #expect(apParseReflog("\(b) S@{1200}\n\(a) S@{900}\n") == [APReflogEntry(sha: b, at: 1_200), APReflogEntry(sha: a, at: 900)])
+        #expect(apParseReflog("") == [])
+        #expect(apParseReflog("\(a) features/parent/ZZ-1@{1796698933}") == [APReflogEntry(sha: a, at: 1_796_698_933)])
+        #expect(apParseReflog("fatal: bad") == nil)
+        #expect(apParseReflog("\(a) S@{x}") == nil)
     }
 
     @Test("엔진이 움직이는가: 같음, 또는 앞으로만 갔고 받아들인 머리가 지금 머리일 때만")
@@ -154,5 +171,30 @@ private let driftRows: [(String, String?, String, Bool?, APBranchDrift)] = [
         #expect(apBranchMoves(.ahead, now: b, accepted: b))
         #expect(!apBranchMoves(.ahead, now: c, accepted: b), "받아들인 뒤 머리가 또 바뀜")
         #expect(!apBranchMoves(.rewritten, now: c, accepted: c), "다시 만들어진 가지는 받아들여도 움직이지 않음")
+    }
+
+    // 리뷰 F1: branch -D 처럼 작업 폴더에 걸렸거나 rebase·bisect 중인 가지는 지우지 않는다
+    @Test("가지를 지워도 되는가(git find_shared_symref 와 같은 확인)")
+    func 쓰는중() {
+        let S = "features/ZZ-1"
+        #expect(apBranchInUse(S, dirs: [APGitDirMarks(place: "/Users/zz/w/toy", head: "ref: refs/heads/main\n")], home: home) == nil)
+        #expect(apBranchInUse(S, dirs: [APGitDirMarks(place: "/Users/zz/w/wt", head: "ref: refs/heads/\(S)\n")], home: home) == "작업 폴더(~/w/wt)에 걸려 있어")
+        #expect(apBranchInUse(S, dirs: [APGitDirMarks(place: "/Users/zz/w/toy", head: a + "\n", rebaseMerge: "refs/heads/\(S)\n")], home: home)?.contains("rebase 하는 중") == true)
+        #expect(apBranchInUse(S, dirs: [APGitDirMarks(place: "/Users/zz/w/toy", head: a, rebaseApply: "refs/heads/\(S)")], home: home)?.contains("rebase 하는 중") == true)
+        #expect(apBranchInUse(S, dirs: [APGitDirMarks(place: "/Users/zz/w/toy", head: a, bisect: S + "\n")], home: home)?.contains("bisect 하는 중") == true)
+        #expect(apBranchInUse(S, dirs: [APGitDirMarks(place: "/Users/zz/w/toy", head: "ref: refs/heads/\(S)-old", rebaseMerge: "refs/heads/other")], home: home) == nil, "비슷한 이름은 아님")
+        #expect(apBranchInUse(S, dirs: nil, home: home) == "작업 폴더 목록을 읽지 못해", "못 읽으면 지우지 않음")
+    }
+
+    // 디버거 affcdc3 재현 1(K1): 가지 없는 HEAD 의 깨끗함은 끝 머리와 견줌
+    @Test("가지 없는 HEAD 의 깨끗함")
+    func 가지없는HEAD() {
+        #expect(apUnbornClean(index: .done(code: 0, out: ""), files: .done(code: 0, out: ""), others: .done(code: 0, out: "")) == true)
+        #expect(apUnbornClean(index: .done(code: 1, out: ""), files: .done(code: 0, out: ""), others: .done(code: 0, out: "")) == false)
+        #expect(apUnbornClean(index: .done(code: 0, out: ""), files: .done(code: 1, out: ""), others: .done(code: 0, out: "")) == false)
+        #expect(apUnbornClean(index: .done(code: 0, out: ""), files: .done(code: 0, out: ""), others: .done(code: 0, out: "note.txt\0")) == false)
+        #expect(apUnbornClean(index: .timedOut, files: .done(code: 0, out: ""), others: .done(code: 0, out: "")) == nil)
+        #expect(apUnbornClean(index: .done(code: 128, out: ""), files: .done(code: 0, out: ""), others: .done(code: 0, out: "")) == nil)
+        #expect(apUnbornClean(index: .done(code: 0, out: ""), files: .done(code: 0, out: "", err: "warning\n"), others: .done(code: 0, out: "")) == nil)
     }
 }

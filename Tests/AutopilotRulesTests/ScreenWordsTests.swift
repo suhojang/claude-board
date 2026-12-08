@@ -148,6 +148,20 @@ private let screenRows: [ScreenWordsRow] = [
         #expect(apGivebackBlockKeep("이어받은 세션의 claude 가 아직 돕니다(pid 1). 그 터미널에서 /exit 로 먼저 끝내 주세요") == [])
     }
 
+    @Test("보안 글의 괄호 안 경로 목록은 그대로(빈칸 든 폴더 이름, 3.4.1 합칠 때 리뷰 S1)")
+    func 보안괄호() {
+        let drift = "보안: 단위 2 시작 전 작업 트리 안에 출발 때와 다른 git 자리 1곳이 있습니다(~/w/shop/결제 카드 2/.git(새로 생김)). 지우지 않았습니다."
+        #expect(apSecurityKeep(drift) == ["~/w/shop/결제 카드 2/.git(새로 생김)"])
+        #expect(apScreenWords(drift).contains("~/w/shop/결제 카드 2/.git(새로 생김)"))
+        #expect(apScreenWords(drift).hasPrefix("보안: 할 일 2 시작 전"), "괄호 밖 엔진 글은 그대로 바뀜")
+        let harness = "보안: 하네스가 출발 때와 달라(결제 카드 2/CLAUDE.md 바뀜, a 판정 시나리오 예제/.claude/settings.json 새로 생김) 다음 모델 세션을 띄우지 않고 일시정지했습니다."
+        let h = apScreenWords(harness)
+        #expect(h.contains("(결제 카드 2/CLAUDE.md 바뀜, a 판정 시나리오 예제/.claude/settings.json 새로 생김)"))
+        #expect(h.hasPrefix("보안: 프로젝트 규칙이 출발 때와 달라("))
+        #expect(apSecurityKeep("판정 카드 2(보안 아님)") == [])
+        #expect(apSecurityKeep("보안: 줄 하나(a)\n다음 줄(b)") == ["a"])
+    }
+
     @Test("표의 새 낱말에는 옛 낱말이 들어 있지 않다")
     func 표꼴() {
         let olds = apScreenTable.map(\.0)

@@ -1075,7 +1075,16 @@ func porcelain(_ repo: String, env: [String] = []) -> [String] {
     let r = runTool("/usr/bin/env", gitHardenEnv + env + ["/usr/bin/git"] + gitHardenC + ["--no-optional-locks", "status", "--porcelain", "--ignore-submodules=all"], cwd: repo, environment: gitProcessEnv)
     return r.code == 0 ? r.out.split(separator: "\n").map(String.init).filter { !$0.isEmpty } : []
 }
-// 가지가 걸려 있는 작업 트리(가지 이름 → 작업 트리 경로)
+// 가지가 걸려 있는 작업 트리(가지 이름 → 작업 트리 경로). 목록을 읽지 못하면 nil — 가지를 지우는 길(finish discard·cleanup)은 이것으로 닫힌 쪽(리뷰 F1)
+func checkedOutOrNil(_ repo: String) -> [String: String]? {
+    guard let out = gitOut(["worktree", "list", "--porcelain"], cwd: repo) else { return nil }
+    var m: [String: String] = [:], wt = ""
+    for line in out.split(separator: "\n") {
+        if line.hasPrefix("worktree ") { wt = String(line.dropFirst(9)) }
+        if line.hasPrefix("branch refs/heads/") { m[String(line.dropFirst(18))] = wt }
+    }
+    return m
+}
 func checkedOut(_ repo: String) -> [String: String] {
     var m: [String: String] = [:], wt = ""
     for line in (gitOut(["worktree", "list", "--porcelain"], cwd: repo) ?? "").split(separator: "\n") {
@@ -6449,10 +6458,35 @@ func finishWorktreeRemove(_ r: String, _ info: [String: Any], force: Bool) -> St
 // 하던 것처럼 그 가지의 설정 절(branch.<가지>)을 치운다(없으면 조용히). 머리를 모르면 지우지 않는다
 func deleteBranchAt(_ repo: String, _ branch: String, _ sha: String, why: String) -> (code: Int32, out: String) {
     guard sha.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else { return (1, "가지 머리를 읽지 못해 지우지 않았습니다") }
+    // 리뷰 F1: branch -D 처럼 작업 폴더에 걸렸거나 rebase·bisect 중인 가지는 지우지 않는다(바로 앞에서 다시 봄, 목록을 못 읽으면 지우지 않음)
+    if let busy = apBranchInUse(branch, dirs: gitDirMarks(repo), home: home) { return (1, "\(branch) 는 \(busy) 지우지 않았습니다") }
     let c = gitRun(["update-ref", "-m", why, "--no-deref", "-d", "refs/heads/" + branch, sha], cwd: repo)
     if c.code == 0 { _ = gitRun(["config", "--remove-section", "branch." + branch], cwd: repo, withErr: false) }
     else if let now = headOf(repo, "refs/heads/" + branch), now != sha { return (c.code, "그사이 가지 머리가 \(sha.prefix(7)) 에서 \(now.prefix(7)) 로 바뀌어 지우지 않았습니다") }
     return c
+}
+
+// 저장소의 git 폴더마다(공통 git 폴더와 worktrees/<이름>) HEAD·rebase·bisect 표지(규칙 apBranchInUse 의 진짜 어댑터, 리뷰 F1). 파일은 보통 파일일 때만
+// 읽는다(바로 가기·FIFO 를 따라가지 않음, EnginePrepGitWorld.text). skipHeadOf: 곧 지울 이 실행의 작업 트리 git 폴더 — 그 HEAD 는 보지 않는다(작업 폴더째 지움).
+// 공통 git 폴더를 모르거나 worktrees 를 읽지 못하면 nil(지우지 않음)
+func gitDirMarks(_ repo: String, skipHeadOf: String? = nil) -> [APGitDirMarks]? {
+    guard let c = gitOut(["rev-parse", "--git-common-dir"], cwd: repo), !c.isEmpty else { return nil }
+    let common = canonical(c.hasPrefix("/") ? c : repo + "/" + c)
+    var dirs = [(g: common, place: repo)]
+    let wd = common + "/worktrees"
+    if isDir(wd) {
+        guard let names = try? fm.contentsOfDirectory(atPath: wd) else { return nil }
+        for n in names.sorted() {
+            let g = wd + "/" + n
+            let back = EnginePrepGitWorld().text(g + "/gitdir")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            dirs.append((g, back.map { ($0 as NSString).deletingLastPathComponent } ?? g))
+        }
+    }
+    let w = EnginePrepGitWorld(), skip = skipHeadOf.map(canonical)
+    return dirs.map { d in
+        APGitDirMarks(place: d.place, head: canonical(d.g) == skip ? nil : w.text(d.g + "/HEAD"), rebaseMerge: w.text(d.g + "/rebase-merge/head-name"),
+                      rebaseApply: w.text(d.g + "/rebase-apply/head-name"), bisect: w.text(d.g + "/BISECT_START"))
+    }
 }
 
 // finish discard 가 받는 보드가 본 값(2026-12-07 2차 디버거 다시 재현 N1): --expect-head <저장소> <가지> <sha> 를 가지마다(여러 번), 지울 작업 폴더가
@@ -6486,7 +6520,10 @@ func discardSeenArgs(_ rest: inout [String]) -> APDiscardSeen? {
 // (cmdFinish 가 앞서 gitDirChange 로 git 폴더를 확인한 저장소). git 은 모두 제한 시간(gitTimed, 10초)
 // 3.4.1 합칠 때(2차 목록 2·9): 다시 보는 작업 폴더는 3.4.1 판정(apDiscardTree)이 지우기로 정한 저장소(drop)의 것만이고, 그 폴더의 무시하는 파일 수도
 // 같은 자리 확인·박기·제한 시간으로 센다(셀 수 없으면 nil — 보드가 수를 넘겼으면 규칙이 거절)
-func discardNow(_ del: [(repo: String, branch: String)], _ info: [String: Any], trees drop: Set<String>) -> (refs: [APDiscardRefNow], trees: [APDiscardTreeNow]) {
+// 디버거 affcdc3 재현 1(K1): 그 작업 폴더의 HEAD 가 가리키는 가지가 이미 없으면(가지를 지운 채 이름이 걸림) git status 는 모든 파일을 새로 더한 것으로 본다 —
+// 그때는 끝 머리(endOf)와 색인·작업 폴더·추적하지 않는 파일을 견줘 깨끗한지 본다(그 저장소는 unbornClean)
+func discardNow(_ del: [(repo: String, branch: String)], _ info: [String: Any], trees drop: Set<String>,
+                endOf: (String, String) -> String? = { _, _ in nil }) -> (refs: [APDiscardRefNow], trees: [APDiscardTreeNow], unbornClean: Set<String>) {
     func head(_ r: String, _ ref: String, env: [String] = []) -> APNowHead {
         switch gitTimed(["rev-parse", "-q", "--verify", ref + "^{commit}"], cwd: r, env: env) {
         case .done(0, let out, let err) where err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
@@ -6503,13 +6540,23 @@ func discardNow(_ del: [(repo: String, branch: String)], _ info: [String: Any], 
         records[r] = APGitRecord(commonDir: i["common_dir"] as? String, commonIno: i["common_ino"] as? String,
                                  workGitDir: i["work_git_dir"] as? String, workGitIno: i["work_git_ino"] as? String)
     }
-    var trees: [APDiscardTreeNow] = []
+    var trees: [APDiscardTreeNow] = [], unborn: Set<String> = []
     for r in Set(del.map { $0.repo }).intersection(drop).sorted() {
         guard let i = info[r] as? [String: Any], let w = i["work_tree"] as? String, isDir(w) else { continue }
         let real = canonical(w)
         let pin = apStatusPin(real: real, check: prepGit(real, records: records), workGitDir: (i["work_git_dir"] as? String).map(canonical))
-        let dirty: Bool? = pin.flatMap { pin in
+        var dirty: Bool? = pin.flatMap { pin in
             apStatusDirty(gitTimed(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"], cwd: real, env: pin))
+        }
+        if dirty == true, let pin, let wg = i["work_git_dir"] as? String,
+           let h = EnginePrepGitWorld().text(wg + "/HEAD")?.trimmingCharacters(in: .whitespacesAndNewlines), h.hasPrefix("ref: refs/heads/") {
+            let b = String(h.dropFirst("ref: refs/heads/".count))
+            if headOf(r, "refs/heads/" + b) == nil, let e = endOf(r, b) {
+                let same = apUnbornClean(index: gitTimed(["diff-index", "--cached", "--quiet", e, "--"], cwd: real, env: pin),
+                                         files: gitTimed(["diff-files", "--quiet"], cwd: real, env: pin),
+                                         others: gitTimed(["ls-files", "--others", "--exclude-standard", "--directory", "-z"], cwd: real, env: pin))
+                if let same { dirty = !same; if same { unborn.insert(r) } }
+            }
         }
         let ignored: APIgnored? = pin.flatMap { pin in
             apIgnoredCount(gitTimed(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal", "--ignore-submodules=all"], cwd: real, env: pin))
@@ -6527,7 +6574,7 @@ func discardNow(_ del: [(repo: String, branch: String)], _ info: [String: Any], 
         }
         trees.append(APDiscardTreeNow(path: w, dirty: dirty, loose: loose, ignored: ignored))
     }
-    return (refs, trees)
+    return (refs, trees, unborn)
 }
 
 func cmdFinish(_ args: [String]) -> Never {
@@ -6638,13 +6685,21 @@ func cmdFinish(_ args: [String]) -> Never {
     // 스토리 가지는 그 저장소의 stories.<키>.repos.<저장소>.head 도)와 지금 머리가 같을 때만 이 실행의 가지로 보고 움직인다(엔진은 이 실행이 만든 가지만 움직인다)
     let endHeads = b["end"] as? [String: Any] ?? [:]
     // 3.4.1 합칠 때(목록 8): 끝난 뒤 앞으로만 간 가지(손 커밋)는 부르는 쪽이 지금 머리를 --accept-ahead 로 넘겼을 때만 이 실행의 가지(규칙 apBranchMoves)
+    func endOf(_ r: String, _ x: String) -> String? {
+        if let e = (endHeads[r] as? [String: Any])?[x] as? String { return e }
+        if let e = storyEntries[r], x == e["branch"] as? String, let sh = e["head"] as? String { return sh }
+        return nil
+    }
+    // 지금 머리와 끝 머리의 사이(규칙 apBranchDrift, 리뷰 F2: reflog 가 끝나기 전부터 이어질 때만 ahead). 가지가 없으면 nil
+    func drift(_ r: String, _ x: String) -> (head: String, drift: APBranchDrift)? {
+        guard let h = headOf(r, "refs/heads/" + x) else { return nil }
+        let end = endOf(r, x)
+        return (h, apBranchDrift(end: end, now: h, endedAt: num(run["ended"]), endIsAncestor: { end.map { isAncestor(r, $0, h) } },
+                                 reflog: { gitOut(["reflog", "show", "--date=unix", "--format=%H %gd", "refs/heads/" + x], cwd: r).flatMap(apParseReflog) }))
+    }
     func ours(_ r: String, _ x: String) -> Bool {
-        guard let h = headOf(r, "refs/heads/" + x) else { return false }
-        var end: String?
-        if let e = (endHeads[r] as? [String: Any])?[x] as? String { end = e }
-        else if let e = storyEntries[r], x == e["branch"] as? String, let sh = e["head"] as? String { end = sh }
-        let drift = apBranchDrift(end: end, now: h) { end.map { isAncestor(r, $0, h) } }
-        return apBranchMoves(drift, now: h, accepted: acceptAhead[APRefKey(repo: r, branch: x)])
+        guard let d = drift(r, x) else { return false }
+        return apBranchMoves(d.drift, now: d.head, accepted: acceptAhead[APRefKey(repo: r, branch: x)])
     }
     // 스토리 작업의 작업 가지와 그 저장소(작업 폴더가 든 저장소)
     func taskBranches(_ k: String) -> [(repo: String, branch: String)] {
@@ -6667,8 +6722,20 @@ func cmdFinish(_ args: [String]) -> Never {
         let m = mergeRefs(label, refs, into, id: id, pre: pre)
         promoted += m.done; failed += m.failed
         for r in noBranch { print("  합칠 것 없음: \(repoName(r)) 에는 스토리 가지를 만들지 않았습니다(그 저장소의 작업이 시작하지 않음)") }
-        // 합친 뒤 따로 작업 트리를 지운다(깨끗할 때만, 커밋 안 한 변경이 있으면 지우지 않고 알린다). 가지는 남아 다음 승격에 쓰인다
-        for r in Set(m.done.compactMap { $0["repo"] as? String }) { if let note = finishWorktreeRemove(r, info, force: false) { print("  " + note) } }
+        // 합친 뒤 따로 작업 트리를 지운다(깨끗할 때만, 커밋 안 한 변경이 있으면 지우지 않고 알린다). 가지는 남아 다음 승격에 쓰인다.
+        // 디버거 affcdc3 재현 5(3.4.0 부터): 합친 가지(스토리면 그 스토리의 가지들)가 그 작업 트리에 걸려 있을 때만 지운다 — 다른 스토리의 작업이 걸린
+        // 같은 작업 트리를 지워 그 안의 무시하는 파일이 사라지지 않게(버리기와 같은 규칙 apDiscardTree, 읽지 못하면 남김)
+        for r in Set(m.done.compactMap { $0["repo"] as? String }).sorted() {
+            guard let w = (info[r] as? [String: Any])?["work_tree"] as? String, isDir(w) else { continue }
+            var names = Set(refs.filter { $0.repo == r }.map(\.branch))
+            if let k = storyKey { names.formUnion(taskBranches(k).filter { $0.repo == r }.map(\.branch)) }
+            let wl = gitRun(["worktree", "list", "--porcelain", "-z"], cwd: r, withErr: false)
+            switch apDiscardTree(head: apTreeHead(path: w, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld()), discarding: names) {
+            case .remove: if let note = finishWorktreeRemove(r, info, force: false) { print("  " + note) }
+            case .keep(let on): print("  작업 폴더를 남김: \(w)(" + (on.map { "\($0) 가 걸려 있어 다른 스토리·자율주행 가지의 작업일 수 있음" } ?? "합친 가지가 걸려 있지 않음") + ")")
+            case .refuse(let why): print("  작업 폴더를 남김: \(w)(\(why) 무엇이 걸려 있는지 확인하지 못함)")
+            }
+        }
     case "promote":
         guard let into, rest.count == 1 else { usage() }
         let from = rest[0]
@@ -6684,31 +6751,50 @@ func cmdFinish(_ args: [String]) -> Never {
         let seen = discardSeenArgs(&rest)   // 보드가 본 값(N1) — 없으면 전처럼
         guard rest.isEmpty, into == nil else { usage() }
         if let p = promoted.first(where: { $0["source"] as? String == label }) { fail("이미 \(p["into"] ?? "?") 에 합친 단계가 있어 버리지 않습니다. 버리기는 합치기 전에만 합니다.") }
-        var del = refs, kept: [(repo: String, branch: String)] = []
+        var del = refs, kept: [(repo: String, branch: String)] = [], aheadLeft: [String] = []
         if let k = storyKey {   // 스토리 단위: 모든 저장소의 스토리 가지와 그 작업 가지(작업 폴더가 든 저장소의 것)를 함께. 이 실행 뒤 다시 만들어진 같은 이름의 가지는 남긴다
             for t in taskBranches(k) where branchExists(t.repo, t.branch) && !del.contains(where: { $0 == t }) { del.append(t) }
-            for (rr, x) in del where branchExists(rr, x) && !ours(rr, x) { print("  남김: \(repoName(rr)) \(x): \(foreign)"); kept.append((rr, x)) }
+            for (rr, x) in del where branchExists(rr, x) && !ours(rr, x) {
+                // 디버거 affcdc3 재현 2·리뷰 F3·S5: 손 커밋으로 앞으로만 간 가지를 받아들이지 않았거나 받아들인 뒤 또 움직였으면 남기고 나머지만 버리지 않는다
+                // (확인 글과 다른 일을 하지 않게 — 받아들인 뒤 다시 누름). 다시 만들어진 가지만 남긴다
+                if drift(rr, x)?.drift == .ahead { aheadLeft.append("\(repoName(rr)) \(x)"); continue }
+                print("  남김: \(repoName(rr)) \(x): \(foreign)"); kept.append((rr, x))
+            }
             del = del.filter { !branchExists($0.repo, $0.branch) || ours($0.repo, $0.branch) }
         }
         // 엔진 자신의 작업 트리에 걸린 가지는 먼저 작업 트리를 지워(force) 떼어 낸다. 다른 작업 트리에 걸린 것만 거부(모든 저장소를 먼저 본다).
         // 3.4.1(규칙 apDiscardTree): 엔진 작업 트리를 지우는 것은 버리는 가지가 거기 걸려 있을 때만이다. 다른 스토리·자율주행 가지가 걸려 있으면
         // 그 쪽의 커밋하지 않은 변경이 함께 사라지므로 작업 트리를 남기고, 걸린 것을 읽지 못하면 아무것도 지우지 않는다
         var bad: [String] = [], drop: [String] = [], treeNow: [APDiscardTree] = []
+        if !aheadLeft.isEmpty {
+            bad.append("이 실행이 끝난 뒤 손 커밋이 더해진 가지(\(aheadLeft.joined(separator: ", ")))를 지금 머리로 받아들이지 않았습니다(--accept-ahead). 결과 리뷰에서 \"손 커밋까지 이 실행의 가지로 보기\" 를 누른 뒤 다시 버립니다")
+        }
         for (r, x) in del {
-            if let wt = checkedOut(r)[x], wt != (info[r] as? [String: Any])?["work_tree"] as? String {
+            guard let co = checkedOutOrNil(r) else { bad.append("\(repoName(r)): 작업 폴더 목록(git worktree list)을 읽지 못했습니다"); continue }
+            if let wt = co[x], wt != (info[r] as? [String: Any])?["work_tree"] as? String {
                 bad.append("\(repoName(r)): \(x) 가 작업 폴더(\(wt))에 걸려 있습니다. 다른 가지로 바꾼 뒤 다시 하세요")
             }
         }
         for r in Set(del.map { $0.repo }).sorted() {
             guard let w = (info[r] as? [String: Any])?["work_tree"] as? String, isDir(w) else { continue }
             let wl = gitRun(["worktree", "list", "--porcelain", "-z"], cwd: r, withErr: false)
-            let decision = apDiscardTree(head: apTreeHead(path: w, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld()),
-                                         discarding: Set(del.filter { $0.repo == r }.map { $0.branch }))
+            // 디버거 affcdc3 재현 1(K1): 버리는 이름에 이 스토리의 작업 가지 가운데 이미 없는 것도 넣는다 — 보드(discardBranches)와 같은 기준이라
+            // 가지를 지운 채 그 이름이 걸린 작업 폴더도 "버리는 가지가 걸림" 으로 판정(전에는 엔진만 "남김" 이라 --tree remove 를 매번 거절)
+            var names = Set(del.filter { $0.repo == r }.map { $0.branch })
+            if let k = storyKey { names.formUnion(taskBranches(k).filter { $0.repo == r && !branchExists(r, $0.branch) }.map(\.branch)) }
+            let decision = apDiscardTree(head: apTreeHead(path: w, list: wl.code == 0 ? wl.out : nil, world: EnginePrepGitWorld()), discarding: names)
             treeNow.append(decision)
             switch decision {
             case .remove: drop.append(r)
             case .keep(let on): print("  작업 폴더를 남김: \(w)(" + (on.map { "\($0) 가 걸려 있어 다른 스토리·자율주행 가지의 작업일 수 있음" } ?? "버리는 가지가 걸려 있지 않음") + ")")
             case .refuse(let why): bad.append("\(repoName(r)): 작업 폴더(\(w))는 \(why) 무엇이 걸려 있는지 확인하지 못했습니다")
+            }
+        }
+        // 리뷰 F1: 지울 가지를 어느 작업 폴더에서 rebase·bisect 하는 중이거나 그 HEAD 가 그 가지면(곧 지울 이 실행의 작업 트리 HEAD 는 빼고) 아무것도 바꾸지 않는다
+        for (r, x) in del where branchExists(r, x) {
+            let own = drop.contains(r) ? (info[r] as? [String: Any])?["work_git_dir"] as? String : nil
+            if let busy = apBranchInUse(x, dirs: gitDirMarks(r, skipHeadOf: own), home: home), !bad.contains(where: { $0.hasPrefix("\(repoName(r)): \(x) 가 작업 폴더(") }) {
+                bad.append("\(repoName(r)): \(x) 는 \(busy) 지우지 않습니다. 끝낸 뒤 다시 하세요")
             }
         }
         if !apDiscardTreeAgrees(expected: treeFlag, now: treeNow) {
@@ -6717,13 +6803,23 @@ func cmdFinish(_ args: [String]) -> Never {
         if !bad.isEmpty { fail("버리지 않았습니다(아무것도 바꾸지 않음):\n" + bad.map { "  - " + $0 }.joined(separator: "\n")) }
         // 지우기 직전에 지울 가지의 머리와 지울 작업 폴더(3.4.1 이 지우기로 정한 drop 의 것만)를 다시 읽어 보드가 확인 글을 그린 값과 견준다
         // (2차 디버거 다시 재현 N1, 규칙 apDiscardCheck)
-        var verified: [APRefKey: String] = [:]
+        var verified: [APRefKey: String] = [:], unbornClean: Set<String> = []
         if seen != nil {
-            let now = discardNow(del, info, trees: Set(drop))
+            let now = discardNow(del, info, trees: Set(drop), endOf: endOf)
             if case .refuse(let why) = apDiscardCheck(seen: seen, refs: now.refs, trees: now.trees, home: home) { fail(why) }
             for r in now.refs { if case .head(let h) = r.now { verified[r.key] = h } }
+            unbornClean = now.unbornClean
         }
-        for r in drop { if let note = finishWorktreeRemove(r, info, force: true) { print("  " + note) } }
+        // 디버거 affcdc3 재현 3: 보드가 깨끗하다고 본 작업 폴더(--expect-clean)는 --force 없이 지운다 — 다시 견준 뒤 지우기 직전에 생긴 파일이 있으면 git 이
+        // 거절해 그대로 남는다. 변경을 알고 누른 때와 손 명령(본 값 없음)은 전처럼 --force. 가지 없는 HEAD 가 끝 머리와 같아 깨끗한 폴더는 git 이 모든 파일을
+        // 새로 더한 것으로 보아 --force 없이는 지우지 않으므로 --force(바로 앞에서 끝 머리와 견줌)
+        for r in drop {
+            let force = !(seen?.clean ?? false) || unbornClean.contains(r)
+            if let note = finishWorktreeRemove(r, info, force: force) {
+                if !force { fail("버리지 않았습니다(가지는 그대로): " + note + ". 확인 글을 본 뒤 작업 폴더에 새 변경이 생겼을 수 있습니다. 결과 리뷰에서 다시 보기를 누르고 다시 버립니다") }
+                print("  " + note)
+            }
+        }
         var gone: [[String: Any]] = []
         if !del.contains(where: { branchExists($0.repo, $0.branch) }) { print("  지울 가지가 없습니다(이미 버렸거나 지워짐).") }
         // 합칠 쪽 가지가 이미 없거나(보드 밖에서 지움) 남겼어도 버린 것으로 적는다(5-3b ④) — 더 합칠 것이 없어 "합치기 기다림"이 남지 않게
@@ -6781,7 +6877,8 @@ func cmdFinish(_ args: [String]) -> Never {
             let made = (info[r] as? [String: Any])?["made"] as? [String] ?? []
             var cand = [sb]
             for t in tasks where t.repo == r && !cand.contains(t.branch) { cand.append(t.branch) }
-            let co = checkedOut(r), ownWt = (info[r] as? [String: Any])?["work_tree"] as? String
+            guard let co = checkedOutOrNil(r) else { bad.append("\(repoName(r)): 작업 폴더 목록(git worktree list)을 읽지 못했습니다"); continue }
+            let ownWt = (info[r] as? [String: Any])?["work_tree"] as? String
             var del: [(branch: String, head: String, merged: Bool)] = []
             for x in cand {
                 guard let h = headOf(r, "refs/heads/" + x) else { continue }   // 이미 없음
@@ -6802,6 +6899,12 @@ func cmdFinish(_ args: [String]) -> Never {
                 del.append((x, h, merged))
             }
             plans.append((r, del))
+        }
+        // 리뷰 F1: rebase·bisect 중이거나 다른 작업 폴더에 걸린 가지(곧 지울 이 실행의 작업 트리 HEAD 는 빼고)
+        for p in plans {
+            let own = dropOwnWt.contains(p.repo) ? (info[p.repo] as? [String: Any])?["work_git_dir"] as? String : nil
+            let marks = gitDirMarks(p.repo, skipHeadOf: own)
+            for d in p.del { if let busy = apBranchInUse(d.branch, dirs: marks, home: home) { bad.append("\(repoName(p.repo)): \(d.branch) 는 \(busy) 지우지 않습니다. 끝낸 뒤 다시 하세요") } }
         }
         if !bad.isEmpty { fail("지우지 않았습니다(아무것도 바꾸지 않음):\n" + bad.map { "  - " + $0 }.joined(separator: "\n")) }
         for r in dropOwnWt { if let note = finishWorktreeRemove(r, info, force: false) { fail("지우지 않았습니다: " + note) } }
